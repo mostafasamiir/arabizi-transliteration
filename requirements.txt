@@ -1,0 +1,13 @@
+# Versions follow the Kaggle notebook image (INTERFACES.md §2)
+torch
+pandas
+numpy
+pyarrow
+scikit-learn
+gensim
+rapidfuzz
+pyyaml
+tqdm
+matplotlib
+gradio
+pytest

@@ -1,0 +1,48 @@
+# ---- Dataset and generated data (NEVER commit; dataset.csv is 3.25 GB) ----
+data/raw/*
+data/processed/*
+data/splits/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+!data/splits/.gitkeep
+*.csv
+*.parquet
+*.zip
+
+# ---- Model weights, run outputs, submissions ----
+checkpoints/*
+!checkpoints/.gitkeep
+experiments/logs/*
+!experiments/logs/.gitkeep
+experiments/results/*
+!experiments/results/.gitkeep
+submissions/*
+!submissions/.gitkeep
+*.pt
+*.pth
+*.ckpt
+*.bin
+*.model
+*.npy
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+*.egg-info/
+.pytest_cache/
+
+# ---- Notebooks ----
+.ipynb_checkpoints/
+
+# ---- Editors / OS ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# ---- Secrets ----
+.env
+kaggle.json

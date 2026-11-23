@@ -1,0 +1,376 @@
+# Team Interface Contract
+
+**Project:** Egyptian Arabizi → Arabic Script Transliteration
+
+This file defines how the parts of the system connect and the rules every member follows. The decisions are **final** and are based on a full scan of `dataset.csv` (§1). Once the four members sign it (§12), everyone codes against it. A change needs the process in §11.
+
+> **Terms used below**
+> - **MUST**: required. Code that breaks this rule is not merged.
+> - **SHOULD**: recommended. Skip it only with a reason written in the pull request.
+> - **MAY**: allowed but optional.
+
+---
+
+## 1. Dataset Facts (measured on the full file)
+
+| Fact | Value |
+| :--- | :--- |
+| File | `data/raw/dataset.csv`, 3.25 GB, UTF-8 **with a byte-order mark**, Windows line endings between rows |
+| Columns | `ID`, `Franco`, `Egyptian` |
+| Rows | 542,947; IDs run 1 → 542,947 with no gaps |
+| Broken or empty rows | 12 |
+| Exact duplicate pairs | 14 extra copies (negligible) |
+| What a row is | **A whole document, not a sentence.** 97% of rows contain line breaks inside the text field |
+| Franco length per row | median **1,993** characters (322 words, 13 lines); 99th percentile 5,015; max 6,805 |
+| Rows of 128 characters or less | 0.23% |
+| Total text | 1.25 billion Franco characters, 1.09 billion Arabic characters |
+| Same number of lines on both sides | **69%** of rows |
+| Same number of sentences inside matching lines | **99%** of line pairs |
+| Same number of **words** on both sides | only 3.6% of rows, because Arabic joins words (`w t7weel` → `وتحويل`, `l gsm` → `لجسم`) |
+| Arabic ÷ Franco length (aligned pieces) | 0.72 – 1.04 (1st – 99th percentile); Arabic is almost always **shorter** |
+| Word order of `Egyptian` | Normal reading order (the reversed order in the PDF was only a copy-paste display problem) |
+| Upper-case letters in Franco | 76% of rows (sentence starts, names, English terms) |
+| Digits in Franco | `3` 26.7M · `2` 17.7M · `7` 14.6M · `5` 3.7M · `0` 1.7M · `1` 1.7M · `6` 1.6M · `9` 0.9M · `4` / `8` 0.5M each; Arabic-Indic and superscript digits appear rarely |
+| `?` in the Arabic target | Attached to the word in 99.9% of cases (648,966 attached vs 749 with a space) |
+| Arabic diacritics (mostly tanween, e.g. `جداً`) | In 83% of target rows |
+| Latin letters inside the Arabic target | In 33% of rows (names, units, English terms), about 0.06% of target characters |
+| Arabic letters inside the Franco input | In 17% of rows |
+| URLs / emojis | 4.7% / 1.1% of rows |
+| Letter repeated 3+ times | Franco 19% of rows, Arabic 4% of rows |
+| Distinct characters | About 1,070 on each side (in a 5% sample); about half of them appear fewer than 3 times |
+| Label noise | Some targets are rewritten rather than transliterated (e.g. `NASA` → `وكالة ناسا`); this sets a floor on achievable CER |
+
+---
+
+## 2. Decisions at a Glance
+
+| Topic | Decision | Reason (from §1) |
+| :--- | :--- | :--- |
+| File loading | Read the CSV **once**, in pieces of 50,000 rows, with UTF-8-with-BOM encoding and a large field-size limit; save as **Parquet** | 3.25 GB file, multi-line fields; Parquet loads in seconds |
+| Training unit | **Aligned chunks of at most 256 Franco characters**, built from lines, then sentences (§3.4) | Rows are documents (median 2,000 characters). Lines and sentences align 69% × 99% of the time; words do not |
+| Training data used | Only rows whose line counts match (69%) | Gives about **3.7 million chunks / 700 million characters**, which is far more than the time allows; unaligned rows add risk, not value |
+| Prediction and scoring | Predict chunk by chunk, join back into full rows; **score full rows** | The test set is scored per row |
+| Dev split | **3,000 rows** (about 6 million characters), plus **`dev_small` = 200 rows** taken from it | Millions of characters already give a stable CER; a bigger dev set would make decoding too slow |
+| Tuning data | **200,000 chunks** (about 40 million characters) | Fast hyper-parameter search |
+| "Full" training | As many steps as the time budget allows, from the full chunk pool, up to 1 epoch | One epoch of 700M characters probably will not finish before the deadline anyway |
+| Letter case | **Keep it** (do **not** lowercase) | Case marks names and English terms that are written differently in Arabic; with 700M characters, the extra 26 symbols are no sparsity problem. Member 1 tests lowercasing as an ablation |
+| Digits | **Keep all** | `3`, `2`, `7` are among the most common characters |
+| Repeated letters | **Do not squash** | The model learns that `gedaaan` → `جدا` from the data; squashing would lose `ههههه` counts |
+| Punctuation | **Do not split** | 99.9% of `?` in the target are attached to the word |
+| Arabic target | **Whitespace cleanup only**; diacritics, Latin words, digits and emojis are kept | The hidden reference keeps them, and CER counts them |
+| Noisy pairs | Training chunks with Arabic ÷ Franco length outside **0.6 – 1.2** are dropped | Normal range is 0.72 – 1.04; outside it the pair is rewritten or misaligned |
+| Seed | **42** | — |
+| Environment | **Kaggle notebooks**, each member on their own account; everyone uses the Kaggle image's Python and PyTorch versions, and local environments copy those versions | About 120 free GPU hours a week across 4 accounts; the same versions everywhere |
+| Resuming | Every neural run **MUST** resume after Kaggle's 12-hour session limit | Full-data runs are longer than one session |
+| Ranking model | Lowest **full dev CER**; WER, then exact match, break ties | CER is the competition metric |
+
+---
+
+## 3. Data Files
+
+**Owner:** Member 1 · **Used by:** everyone
+
+### 3.1 Raw data
+- `data/raw/dataset.csv` and `data/raw/test.csv` **MUST** never be edited.
+- They **MUST** be read with UTF-8-with-BOM encoding, as CSV that allows line breaks inside quoted fields, with a large field-size limit, and in pieces of 50,000 rows.
+- Data files and checkpoints **MUST NOT** be committed to git.
+- **Sharing:** Member 1 uploads the Parquet files as **one private Kaggle dataset**, shared with the team. Everyone attaches it instead of uploading 3 GB themselves.
+
+### 3.2 Splits
+| Rule | Agreement |
+| :--- | :--- |
+| Unit of splitting | **The original row (ID)**, done **before** chunking; all chunks of a row stay on the same side. Rows with identical cleaned Franco text stay on the same side |
+| Removed first | The 12 broken or empty rows and the 14 exact duplicate pairs |
+| Sizes | Dev = 3,000 rows · `dev_small` = 200 rows taken from dev · train = the rest |
+| Stratification | Dev is drawn from 4 length buckets: under 1,400 · 1,400–2,000 · 2,000–3,100 · over 3,100 Franco characters (the measured quartiles) |
+| Dev includes unaligned rows | **Yes.** Dev and test are chunked on the Franco side only, so every row can be scored |
+| Files | `data/splits/train_ids.txt`, `dev_ids.txt`, `dev_small_ids.txt`, one row ID per line |
+| Tuning subset | `data/splits/train_tune_chunk_ids.txt`, a fixed random 200,000 chunk IDs from train |
+| Freezing | Published by **Week 10, Day 3**. After that the splits **MUST NOT** change |
+
+### 3.3 Processed files (Parquet)
+| File | Columns, in this order |
+| :--- | :--- |
+| `data/processed/rows_train.parquet`, `rows_dev.parquet`, `rows_dev_small.parquet` | `ID`, `Franco`, `Franco_clean`, `Egyptian` |
+| `data/processed/chunks_train.parquet` | `chunk_id` (`<ID>_<k>`, k from 0), `ID`, `k`, `Franco_clean`, `Egyptian` |
+
+- `Franco` is the original input; `Franco_clean` is the output of the cleaning function (§4); `Egyptian` has whitespace cleanup only.
+- CSV is used only for small human-readable outputs (predictions, submissions), always UTF-8.
+
+### 3.4 Chunking
+**Owner:** Member 1 · **Location:** `src/preprocessing/chunker.py` · **Used by:** the data pipeline (training) and the predictor (dev, test, demo)
+
+**Franco-side splitting rule** (the same at training time and at prediction time):
+1. Split the row at line breaks.
+2. Split each line into sentences after `.` `!` `?` `؟` followed by a space.
+3. A sentence longer than 256 characters is cut at word boundaries into pieces of at most 256.
+4. Consecutive sentences **of the same line** are packed together while the chunk stays at most **256** characters. A chunk never crosses a line break.
+
+**Training alignment** (training data only):
+| Rule | Agreement |
+| :--- | :--- |
+| Row filter | Only rows with the **same number of lines** on both sides are used (69%) |
+| Line pairing | The n-th Franco line is paired with the n-th Arabic line |
+| Sentence pairing | If a line pair has the same number of sentences on both sides (99% do), sentences are paired; otherwise the whole line is one piece |
+| Packing | Paired pieces are packed with the rule above; the Arabic side takes exactly the same pieces |
+| Too long | Pieces whose Franco side is over 256 characters and cannot be paired more finely are dropped |
+| Noise filter | Chunks with Arabic ÷ Franco length outside 0.6 – 1.2 are dropped |
+| Logging | The number of rows, chunks and characters kept and dropped is logged and reported |
+
+**Joining predictions back:**
+| Rule | Agreement |
+| :--- | :--- |
+| Chunks of the same line | Joined with **one space** |
+| Lines | Joined with **one line break**, in the original order; empty lines are kept as empty lines |
+| Scoring | CER, WER and exact match are computed on the **full joined rows**, never on chunks |
+| Context option | A model **MAY** read the previous chunk as extra context, but it only outputs its own chunk |
+
+---
+
+## 4. Shared Cleaning Function
+
+**Owner:** Member 1 · **Location:** `src/preprocessing/` · **Used by:** everyone, including the predictor and the demo
+
+| Rule | Agreement |
+| :--- | :--- |
+| Input → output | One raw Franco string → one cleaned Franco string |
+| Single source | Training, evaluation, test prediction and the demo **MUST** all call this function |
+| Deterministic and never fails | Same input → same output; empty or strange input returns a string, never an error |
+| Line breaks | **Kept** (the chunker needs them) |
+
+### Cleaning rules (final)
+| # | Applies to | Rule |
+| :---: | :--- | :--- |
+| P1 | Franco | Remove invisible characters (zero-width spaces, direction marks, the byte-order mark) |
+| P2 | Franco | Replace tabs with a space |
+| P3 | Both | Inside each line: collapse repeated spaces into one and trim the ends of the line |
+| P4 | Both | Nothing else changes: **no lowercasing, no digit removal, no letter squashing, no punctuation splitting, no emoji or URL removal, no diacritic removal, no Unicode normalization** |
+
+> **Ablation (Member 1):** a lowercased version of P4 is tested on the tuning data with M1 and one neural model. If it lowers dev CER by more than 0.002, the team **MAY** switch through §11.
+
+> **Word-level code** (M1 baseline, F4, F6) **MAY** split punctuation and clitics (`w`, `l`, `b`, `el`) inside its own tokenizer, but **MUST** return text with the original spacing.
+
+---
+
+## 5. Vocabulary
+
+**Owner:** Member 2 · **Location:** `src/features/vocab.py` · **Used by:** M2, M3, M4
+
+| Rule | Agreement |
+| :--- | :--- |
+| Two vocabularies | One for Franco characters, one for Arabic characters |
+| Built from | **The training chunks only**, never dev or test |
+| Minimum frequency | A character seen **fewer than 50 times** in the training chunks maps to `<unk>` (about half of the ~1,070 symbols are extremely rare) |
+| Space | A normal character that the models output |
+| Saved to | `data/processed/vocab_franco.json`, `data/processed/vocab_arabic.json` |
+| Operations | text → list of IDs · list of IDs → text · vocabulary size · ID of a special token by name |
+| Decoding back to text | Special tokens are removed; `<unk>` is dropped from the output |
+
+### Fixed special-token IDs (the same in both vocabularies)
+| ID | Token | Meaning | Used by |
+| :---: | :--- | :--- | :--- |
+| 0 | `<pad>` | Padding to equal length in a batch | All |
+| 1 | `<sos>` | Start of output | M3, M4 |
+| 2 | `<eos>` | End of output | M3, M4 |
+| 3 | `<unk>` | Rare or unseen character | All |
+| 4 | `<blank>` | CTC blank | M2 |
+
+Normal characters start at ID 5, sorted by frequency (most frequent first).
+
+---
+
+## 6. Batch Format
+
+**Owner:** Member 2 · **Location:** `src/training/dataset.py` · **Used by:** M2, M3, M4, the trainer
+
+Every batch **MUST** contain these fields, with these exact names:
+
+| Field | Content | Shape |
+| :--- | :--- | :--- |
+| `src` | Franco character IDs of the chunk, padded with `<pad>` | batch × max Franco length (≤ 256) |
+| `src_len` | Real length of each Franco chunk | batch |
+| `tgt` | Arabic character IDs: `<sos>` + characters + `<eos>`, padded | batch × max Arabic length |
+| `tgt_len` | Real length of each Arabic sequence, including `<sos>` and `<eos>` | batch |
+| `ids` | Chunk IDs (`<ID>_<k>`) | batch |
+| `raw_franco` | Franco chunk strings | batch |
+| `raw_arabic` | Arabic chunk strings | batch |
+
+| Rule | Agreement |
+| :--- | :--- |
+| Unit | One item = **one chunk**, never a whole row |
+| Order of dimensions | **Batch first** everywhere |
+| Grouping | Chunks of similar length are batched together to reduce padding |
+| Memory | Text is turned into IDs **batch by batch**; the loader never holds all 3.7 million chunks as IDs at once, and never opens the raw CSV |
+| CTC option | For M2 the loader can return `tgt` **without** `<sos>` / `<eos>` |
+| Data subset | The loader takes a split name (`train`, `train_tune`, `dev`, `dev_small`) |
+
+---
+
+## 7. Model Contract
+
+**Owner:** each model's author · **Used by:** trainer, evaluation, predictor, demo
+
+| Operation | Input | Output | Required for |
+| :--- | :--- | :--- | :--- |
+| **Training step** | One batch (§6) | Loss value | M2, M3, M4 |
+| **Predict** | List of **raw** Franco rows | List of Arabic rows, same length and order | All models |
+| **Save** | Folder path | Writes the checkpoint folder (§7.2) | All models |
+| **Load** | Folder path | Ready-to-use model | All models |
+
+| Rule | Agreement |
+| :--- | :--- |
+| Plain text in, plain text out | **Predict** takes whole rows, runs cleaning (§4) and chunking (§3.4) itself, and returns whole finished Arabic rows. Decoding stays inside the model |
+| Batched prediction | Chunks from many rows are predicted together in batches, never one at a time |
+| Always an answer | **Predict** returns a string for every input; it never skips a row |
+| No settings in the code | Hyper-parameters come from the model's YAML file (§9) |
+| M1 exception | The statistical baseline has no training step; it still provides predict, save and load |
+
+### 7.1 Fixed decoding and training rules
+| Rule | Agreement |
+| :--- | :--- |
+| M2 length rule | The Arabic side is shorter in 99% of chunks, but CTC needs extra room for blanks between repeated letters, so M2 **MUST** repeat each input step **twice** inside the model |
+| M3 / M4 decoding during training | **Greedy** decoding on `dev_small` |
+| M3 / M4 final decoding | **Beam search, beam size 5**, length penalty 0.6 (switch to greedy if the timing rule in §10 requires it) |
+| Maximum output length | 1.3 × chunk length + 10 characters (measured ratio is at most 1.04), so decoding always stops |
+| Evaluation during training | Every **5,000 steps** on `dev_small`; the checkpoint with the **lowest `dev_small` CER** is kept |
+| Early stopping | Stop after **4** evaluations in a row without improvement |
+| Resuming | Every **1,000 steps** a "last" checkpoint (weights + optimizer + scheduler + step + data position) is saved, so a run cut off by Kaggle continues where it stopped |
+| Gradient clipping | Max norm **1.0** for all neural models |
+| Mixed precision | Allowed and recommended on GPU |
+| Embeddings (F6) | Word2Vec / FastText are trained **from scratch on the training split only**. Pretrained downloaded vectors are **forbidden** (they count as external data → grade zero) |
+
+### 7.2 Checkpoint folder
+```
+checkpoints/<run_name>/
+├── weights          ← PyTorch default format (M1: its lookup tables)
+├── config.yaml      ← exact settings used for this run
+├── vocab_franco.json
+└── vocab_arabic.json
+```
+The predictor can load any model from this folder alone.
+
+---
+
+## 8. Evaluation and Results
+
+**Metric owner:** Member 2 (`src/evaluation/metrics.py`) · **Comparison owner:** Member 3 · **Error-analysis owner:** Member 4
+
+### 8.1 Metrics
+| Rule | Agreement |
+| :--- | :--- |
+| Single source | CER, WER and exact match **MUST** come from `metrics.py` |
+| Text compared | Full rows, after rule P3 (spaces collapsed, line ends trimmed); **no** other normalization. Diacritics, digits and Latin letters count |
+| CER | Total character edits ÷ total reference characters, over the whole set; spaces and line breaks count |
+| WER | Total word edits ÷ total reference words, over the whole set (words split on any whitespace) |
+| Exact match | Share of rows predicted exactly right (expect values near 0 for whole documents; still reported as required) |
+| Speed | Edit distance is computed with a fast library, because each dev row is about 2,000 characters |
+| Reporting | All three, as decimals with 4 places |
+| Official results | Only from the **full dev split** (3,000 rows). `dev_small` numbers are labelled as such |
+
+### 8.2 Run names
+`<model>_<features>_<YYYY-MM-DD>_<tag>`, all lowercase, e.g. `m2_f3_2026-12-01_lr3e-4`.
+
+### 8.3 Results file (one per run)
+Saved to `experiments/results/<run_name>.json`:
+
+| Field | Example |
+| :--- | :--- |
+| `run_name` | `m2_f3_2026-12-01_lr3e-4` |
+| `owner` | `Member 2` |
+| `model` | `M2` |
+| `features` | `F3` |
+| `train_data` | `tune` or `full` |
+| `train_steps` | `120000` |
+| `dev_cer` | `0.0841` |
+| `dev_wer` | `0.2310` |
+| `dev_exact_match` | `0.0012` |
+| `train_time_min` | `420` |
+| `checkpoint_path` | `checkpoints/m2_f3_2026-12-01_lr3e-4` |
+| `config_path` | `configs/bilstm_ctc.yaml` |
+| `notes` | Free text |
+
+### 8.4 Predictions file (one per run)
+`experiments/results/<run_name>_predictions.parquet` with the columns `ID`, `Franco`, `Egyptian` (reference), `Predicted`. Parquet, because 3,000 documents are too big to read comfortably as CSV. The column names **MUST NOT** change.
+
+---
+
+## 9. Configs, Reproducibility and Git
+
+**Owner:** Member 4 (`src/utils/config.py`, `src/utils/seed.py`, `src/utils/logger.py`)
+
+| Rule | Agreement |
+| :--- | :--- |
+| Shared settings | `configs/base.yaml` holds the seed (42), paths, split names, chunk size (256) and noise-filter range; every model config builds on it |
+| One config per model | `ngram_baseline.yaml`, `bilstm_ctc.yaml`, `seq2seq_attention.yaml`, `transformer.yaml` |
+| Seed | Set once at the start of every script |
+| Paths | Relative to the project root, with one setting for the data folder so the same code runs locally and on Kaggle |
+| New experiment | A new or copied config file, never an edit of an old one |
+| Dependencies | `requirements.txt` includes `pyarrow` (Parquet) and a fast edit-distance library |
+| Branches | `m1/<topic>`, `m2/<topic>`, `m3/<topic>`, `m4/<topic>`; nobody pushes directly to `main` |
+| Pull requests | Merged by their author after **one approval** from the reviewer in the rotation (`WORKLOAD.md` §5) |
+| Notebooks | Analysis and plots only; logic used by scripts lives in `src/`; outputs are cleared before committing |
+| Tests | Each member's tests pass before they merge |
+
+---
+
+## 10. Test Day and Submission
+
+**Owner:** Member 4 (`scripts/predict.py`) · **Run by:** everyone
+
+| Rule | Agreement |
+| :--- | :--- |
+| Input | `data/raw/test.csv`, read with the same settings as `dataset.csv` (§3.1) |
+| Output | `submissions/<run_name>_test.csv`, UTF-8, **one record per test row**, with line breaks inside the quoted field exactly as in the input format |
+| Columns | `ID`, `Egyptian`, unless the TA announces another format |
+| Row order | Same as `test.csv` |
+| Checks before submitting | Same row count · same IDs in the same order · no empty predictions · same number of lines per row as the Franco input · the file reopens correctly as CSV with Arabic visible |
+| Timing | `predict.py` is timed on the full dev split (about 6M characters) by the end of Week 11. If the test set would take more than **3 hours**, greedy decoding replaces beam search |
+| No retraining | Test day uses frozen checkpoints only |
+| Final model | The run with the lowest **full dev CER**, chosen by the team on the last day of Week 12 |
+| Backup | The second-best model's submission is also generated |
+
+---
+
+## 11. Changing This Contract
+
+1. Whoever needs a change opens a pull request that edits this file and explains why.
+2. **All members** whose code is affected approve it.
+3. A row is added to the change log below.
+4. The person who proposed the change updates any code that it breaks, or agrees with the owners who will.
+
+**After results are frozen (middle of Week 12), no changes are allowed**, except bug fixes that every member approves.
+
+### Change log
+| Date | Change | Proposed by | Approved by |
+| :--- | :--- | :--- | :--- |
+| | First version, based on the full dataset scan | Team | All |
+
+---
+
+## 12. Member Obligations and Sign-Off
+
+| Member | Contract sections owned | Must deliver | Deadline |
+| :--- | :--- | :--- | :--- |
+| **Member 1** | §3 data · §3.4 chunking · §4 cleaning | Chunks from 50,000 rows for early training | W10 Day 2 |
+| | | CSV → Parquet · splits · chunker with alignment statistics · shared Kaggle dataset | W10 Day 3 |
+| | | M1 baseline with a first full-dev CER | W10 Day 7 |
+| | | Lowercasing ablation · chunking statistics | W12 mid-week |
+| **Member 2** | §5 vocabulary · §6 batches · §8.1 metrics | Vocabulary · data loader · fast metrics with tests | W10 Day 3 |
+| | | M2 (BiLSTM + CTC) trained on full data | End of W11 |
+| | | Char-level vs word-level feature study | W12 mid-week |
+| **Member 3** | Trainer · callbacks · decoding (§7.1) · comparison (§8) | Shared trainer with early stopping, checkpointing and **resuming** | W10 Day 4 |
+| | | M3 (Seq2Seq + attention) with beam search, trained on full data | End of W11 |
+| | | Attention plots · comparison table of all runs | W12 mid-week |
+| **Member 4** | §9 config, seed, logger · §10 prediction · §8.4 error analysis | Config loader, seed, logger | W10 Day 2 |
+| | | M4 (Transformer) trained on full data · `predict.py` checked **and timed** on the full dev split | End of W11 |
+| | | Error analysis + working demo | End of W12 |
+| **Everyone** | §7 model contract · §8.3 results files | Own report sections | End of W12 |
+
+By signing, each member agrees to follow this contract in their code and reviews.
+
+| Member | Name | Signature | Date |
+| :--- | :--- | :--- | :--- |
+| Member 1 | | | |
+| Member 2 | | | |
+| Member 3 | | | |
+| Member 4 | | | |
