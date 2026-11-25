@@ -21,7 +21,7 @@ The full scan of `dataset.csv` (`INTERFACES.md` §1) shaped this plan:
 | :--- | :--- |
 | 3.25 GB file, rows span several lines | The CSV is converted to Parquet once (Member 1); nobody else opens the raw CSV |
 | Each row is a **document** (median about 2,000 characters, 13 lines) | Rows are cut into **aligned chunks of at most 256 characters** (Member 1). Models train on chunks; predictions are joined back into rows (Member 4) |
-| Lines align in 69% of rows, sentences inside them in 99% | The chunker aligns by line, then by sentence. Training data is about **3.7 million chunks / 700 million characters** |
+| Non-empty lines align in 88% of rows, sentences inside them in 99% | The chunker ignores empty lines, aligns by line, then by sentence. Training data is an estimated **4.7 million chunks / 900 million characters** |
 | Words rarely align one-to-one (Arabic joins words) | The word-level baseline learns word pairs only from lines with equal word counts (44% of aligned lines) and falls back to character n-grams |
 | 1.25 billion characters in total | "Full" training means a **step budget**, not many epochs. Tuning uses 200,000 chunks |
 | Kaggle sessions stop after 12 hours | The shared trainer **must resume** from checkpoints (Member 3) |
@@ -49,7 +49,7 @@ The full scan of `dataset.csv` (`INTERFACES.md` §1) shaped this plan:
 | File | Task |
 | :--- | :--- |
 | `scripts/preprocess.py` | Read the 3 GB CSV in pieces of 50,000 rows (UTF-8 with BOM, multi-line fields) → Parquet → cleaned rows → splits → chunks; log every count kept and dropped |
-| `src/preprocessing/cleaner.py` | Remove the 12 broken or empty rows and the 14 duplicate pairs; remove invisible characters (including the byte-order mark); replace tabs |
+| `src/preprocessing/cleaner.py` | Remove the 12 rows with empty text and the 14 duplicate pairs; remove invisible characters (including the byte-order mark); replace tabs |
 | `src/preprocessing/normalizer.py` | Collapse spaces and trim inside each line; keep case, digits, punctuation and line breaks (`INTERFACES.md` §4); the optional lowercasing used by the ablation |
 | `src/preprocessing/splitter.py` | Dev = 3,000 rows from 4 length buckets, `dev_small` = 200 rows, rest = train; the 200,000-chunk tuning subset; seed 42 |
 | `src/preprocessing/chunker.py` | **Franco-side splitting** (lines → sentences → packs of at most 256 characters); **training alignment** (line pairs → sentence pairs); noise filter 0.6–1.2; **joining** predicted chunks back into rows |

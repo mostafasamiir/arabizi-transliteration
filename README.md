@@ -48,7 +48,7 @@ The system reads **only the Franco text** and writes the matching **Egyptian Ara
 
 **Key facts from the full scan** (all numbers are in `INTERFACES.md` §1):
 - Each row is a **whole document**, not a sentence: median 1,993 Franco characters, 322 words and 13 lines. In total that is 1.25 billion Franco characters.
-- Lines match between Franco and Arabic in 69% of rows, and sentences inside matching lines match 99% of the time. Words almost never match one-to-one, because Arabic joins words (`w t7weel` → `وتحويل`).
+- Non-empty lines match between Franco and Arabic in 88% of rows (69% if empty lines are counted; the Franco side often has extra blank lines), and sentences inside matching lines match 99% of the time. Words almost never match one-to-one, because Arabic joins words (`w t7weel` → `وتحويل`).
 - The Arabic side is 72–104% as long as the Franco side.
 - The target keeps diacritics (83% of rows), Latin names and terms (33% of rows), digits and emojis, so the output must reproduce them.
 - Some targets are rewritten rather than transliterated (`NASA` → `وكالة ناسا`), which sets a lower limit on the CER any model can reach.
@@ -61,7 +61,7 @@ The system reads **only the Franco text** and writes the matching **Egyptian Ara
 
 **Handling the size:**
 - The CSV is read once, in pieces of 50,000 rows, and saved as Parquet. Every later step reads the Parquet files.
-- For training, rows are cut into **aligned chunks of at most 256 Franco characters**: first by line, then by sentence. That gives about 3.7 million chunks. At prediction time the chunks are joined back, and scores are always computed on full rows.
+- For training, rows are cut into **aligned chunks of at most 256 Franco characters**: first by non-empty line, then by sentence. That gives an estimated 4.7 million chunks. At prediction time the chunks are joined back, and scores are always computed on full rows.
 - Training runs can resume from a checkpoint, because Kaggle sessions stop after 12 hours.
 
 ---
@@ -96,13 +96,15 @@ The system reads **only the Franco text** and writes the matching **Egyptian Ara
 ### 4.1 Preprocessing (final decisions; see `INTERFACES.md` §2 and §4)
 | Decision | Reason |
 | :--- | :--- |
-| Keep letter case (no lowercasing) | 76% of rows contain capitals, which mark names and English terms that are written differently in Arabic. With 700M training characters, the extra symbols cause no sparsity. Lowercasing is tested as an ablation. |
+| Keep letter case (no lowercasing) | 76% of rows contain capitals, which mark names and English terms that are written differently in Arabic. With about 900M training characters, the extra symbols cause no sparsity. Lowercasing is tested as an ablation. |
 | Keep every digit | `3`, `2` and `7` are among the most common characters in the input. |
 | Do **not** squash repeated letters | The model learns from the data that `gedaaan` → `جدا`; squashing would lose counts such as `ههههه`. |
 | Do **not** split punctuation | 99.9% of `?` in the target are attached to the word, so character models must copy that exactly. |
 | Remove invisible characters; collapse whitespace inside lines; keep line breaks | Line breaks are needed for chunking and appear in the output. |
 | Drop training chunks whose Arabic ÷ Franco length is outside 0.6–1.2 | The normal range is 0.72–1.04; pairs outside it are rewritten or misaligned. |
+| Map apostrophe variants (`’` `‘` `` ` `` `´`) to `'` in the Franco input | They are the same Arabizi symbol (`3'` = غ); input side only, so the score cannot suffer. |
 | Keep Arabic targets as they are, apart from whitespace cleanup | The output is graded exactly as written, including diacritics. |
+| Do **not** normalize Arabic spelling (ى→ي, أإآ→ا) | Those letters are 2.47% of the target, so normalized output would add at least 0.0247 CER. The raw spelling is 98–99% consistent (في 99.2%, اللي 98.8%), so the model learns the majority form. |
 
 ### 4.2 Feature Representations
 | ID | Representation | Level | Used by |

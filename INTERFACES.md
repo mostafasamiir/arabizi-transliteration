@@ -18,13 +18,16 @@ This file defines how the parts of the system connect and the rules every member
 | File | `data/raw/dataset.csv`, 3.25 GB, UTF-8 **with a byte-order mark**, Windows line endings between rows |
 | Columns | `ID`, `Franco`, `Egyptian` |
 | Rows | 542,947; IDs run 1 → 542,947 with no gaps |
-| Broken or empty rows | 12 |
+| Broken rows | **0** (every row has 3 fields and a numeric ID; confirmed by the Parquet conversion) |
+| Rows with empty text | 12 (empty `Franco` or `Egyptian`); kept by the conversion, dropped by cleaning |
 | Exact duplicate pairs | 14 extra copies (negligible) |
 | What a row is | **A whole document, not a sentence.** 97% of rows contain line breaks inside the text field |
 | Franco length per row | median **1,993** characters (322 words, 13 lines); 99th percentile 5,015; max 6,805 |
 | Rows of 128 characters or less | 0.23% |
 | Total text | 1.25 billion Franco characters, 1.09 billion Arabic characters |
-| Same number of lines on both sides | **69%** of rows |
+| Same number of lines on both sides | **69%** of rows counting empty lines; **88%** when empty lines are ignored |
+| Empty lines | In 53% of Franco rows but only 30% of Arabic rows; the Franco side often has blank lines between paragraphs where the Arabic has none |
+| Empty-line policy cost | Copying Franco's empty lines into the output costs about 0.0009 CER; removing them all costs about 0.0010 |
 | Same number of sentences inside matching lines | **99%** of line pairs |
 | Same number of **words** on both sides | only 3.6% of rows, because Arabic joins words (`w t7weel` → `وتحويل`, `l gsm` → `لجسم`) |
 | Arabic ÷ Franco length (aligned pieces) | 0.72 – 1.04 (1st – 99th percentile); Arabic is almost always **shorter** |
@@ -32,7 +35,9 @@ This file defines how the parts of the system connect and the rules every member
 | Upper-case letters in Franco | 76% of rows (sentence starts, names, English terms) |
 | Digits in Franco | `3` 26.7M · `2` 17.7M · `7` 14.6M · `5` 3.7M · `0` 1.7M · `1` 1.7M · `6` 1.6M · `9` 0.9M · `4` / `8` 0.5M each; Arabic-Indic and superscript digits appear rarely |
 | `?` in the Arabic target | Attached to the word in 99.9% of cases (648,966 attached vs 749 with a space) |
-| Arabic diacritics (mostly tanween, e.g. `جداً`) | In 83% of target rows |
+| Arabic diacritics | In 83% of target rows; **76% of them are tanween** (e.g. `جداً`), about 0.24% of target characters in total |
+| Alef / yaa spelling (أ إ آ ى) | **2.47%** of target characters. Spelling is consistent: في 99.2% (vs فى), اللي 98.8% (vs اللى), على 99.4% (vs علي), أنا 97.7% (vs انا), إيه 85% (vs ايه) |
+| Apostrophes in Franco | Straight `'` 364,871; curly `’` 5,209; `‘` `` ` `` `´` under 100 each (5% sample) |
 | Latin letters inside the Arabic target | In 33% of rows (names, units, English terms), about 0.06% of target characters |
 | Arabic letters inside the Franco input | In 17% of rows |
 | URLs / emojis | 4.7% / 1.1% of rows |
@@ -47,17 +52,20 @@ This file defines how the parts of the system connect and the rules every member
 | Topic | Decision | Reason (from §1) |
 | :--- | :--- | :--- |
 | File loading | Read the CSV **once**, in pieces of 50,000 rows, with UTF-8-with-BOM encoding and a large field-size limit; save as **Parquet** | 3.25 GB file, multi-line fields; Parquet loads in seconds |
-| Training unit | **Aligned chunks of at most 256 Franco characters**, built from lines, then sentences (§3.4) | Rows are documents (median 2,000 characters). Lines and sentences align 69% × 99% of the time; words do not |
-| Training data used | Only rows whose line counts match (69%) | Gives about **3.7 million chunks / 700 million characters**, which is far more than the time allows; unaligned rows add risk, not value |
+| Training unit | **Aligned chunks of at most 256 Franco characters**, built from lines, then sentences (§3.4) | Rows are documents (median 2,000 characters). Non-empty lines align in 88% of rows and sentences inside them 99% of the time; words do not |
+| Training data used | Only rows whose **non-empty** line counts match (88%) | Gives an estimated **4.7 million chunks / 900 million characters**, far more than the time allows; unaligned rows add risk, not value |
+| Empty lines | **Ignored** when pairing lines for training; **copied from the Franco input** when joining predictions | Ignoring them raises usable rows from 69% to 88%; copying them is the cheaper of the two output policies |
 | Prediction and scoring | Predict chunk by chunk, join back into full rows; **score full rows** | The test set is scored per row |
 | Dev split | **3,000 rows** (about 6 million characters), plus **`dev_small` = 200 rows** taken from it | Millions of characters already give a stable CER; a bigger dev set would make decoding too slow |
 | Tuning data | **200,000 chunks** (about 40 million characters) | Fast hyper-parameter search |
-| "Full" training | As many steps as the time budget allows, from the full chunk pool, up to 1 epoch | One epoch of 700M characters probably will not finish before the deadline anyway |
-| Letter case | **Keep it** (do **not** lowercase) | Case marks names and English terms that are written differently in Arabic; with 700M characters, the extra 26 symbols are no sparsity problem. Member 1 tests lowercasing as an ablation |
+| "Full" training | As many steps as the time budget allows, from the full chunk pool, up to 1 epoch | One epoch of about 900M characters will not finish before the deadline anyway |
+| Letter case | **Keep it** (do **not** lowercase) | Case marks names and English terms that are written differently in Arabic; with about 900M characters, the extra 26 symbols are no sparsity problem. Member 1 tests lowercasing as an ablation |
 | Digits | **Keep all** | `3`, `2`, `7` are among the most common characters |
 | Repeated letters | **Do not squash** | The model learns that `gedaaan` → `جدا` from the data; squashing would lose `ههههه` counts |
 | Punctuation | **Do not split** | 99.9% of `?` in the target are attached to the word |
 | Arabic target | **Whitespace cleanup only**; diacritics, Latin words, digits and emojis are kept | The hidden reference keeps them, and CER counts them |
+| Arabic spelling normalization (ى→ي, أإآ→ا) | **Never** in training targets or outputs; allowed only as an extra diagnostic in error analysis | Normalized output would add at least **0.0247 CER** (all أ إ آ ى in the reference become errors), while the raw spelling is 98–99% consistent and the model learns the majority form |
+| Apostrophes in Franco | `’` `‘` `` ` `` `´` → `'` | Same symbol in Arabizi (`3'` = غ, `fat’et`); input side only, so it cannot hurt the score |
 | Noisy pairs | Training chunks with Arabic ÷ Franco length outside **0.6 – 1.2** are dropped | Normal range is 0.72 – 1.04; outside it the pair is rewritten or misaligned |
 | Seed | **42** | — |
 | Environment | **Kaggle notebooks**, each member on their own account; everyone uses the Kaggle image's Python and PyTorch versions, and local environments copy those versions | About 120 free GPU hours a week across 4 accounts; the same versions everywhere |
@@ -80,7 +88,7 @@ This file defines how the parts of the system connect and the rules every member
 | Rule | Agreement |
 | :--- | :--- |
 | Unit of splitting | **The original row (ID)**, done **before** chunking; all chunks of a row stay on the same side. Rows with identical cleaned Franco text stay on the same side |
-| Removed first | The 12 broken or empty rows and the 14 exact duplicate pairs |
+| Removed first | The 12 rows with empty text and the 14 exact duplicate pairs |
 | Sizes | Dev = 3,000 rows · `dev_small` = 200 rows taken from dev · train = the rest |
 | Stratification | Dev is drawn from 4 length buckets: under 1,400 · 1,400–2,000 · 2,000–3,100 · over 3,100 Franco characters (the measured quartiles) |
 | Dev includes unaligned rows | **Yes.** Dev and test are chunked on the Franco side only, so every row can be scored |
@@ -109,8 +117,9 @@ This file defines how the parts of the system connect and the rules every member
 **Training alignment** (training data only):
 | Rule | Agreement |
 | :--- | :--- |
-| Row filter | Only rows with the **same number of lines** on both sides are used (69%) |
-| Line pairing | The n-th Franco line is paired with the n-th Arabic line |
+| Empty lines | Removed from **both** sides before pairing (training only) |
+| Row filter | Only rows with the **same number of non-empty lines** on both sides are used (88%) |
+| Line pairing | The n-th non-empty Franco line is paired with the n-th non-empty Arabic line |
 | Sentence pairing | If a line pair has the same number of sentences on both sides (99% do), sentences are paired; otherwise the whole line is one piece |
 | Packing | Paired pieces are packed with the rule above; the Arabic side takes exactly the same pieces |
 | Too long | Pieces whose Franco side is over 256 characters and cannot be paired more finely are dropped |
@@ -121,7 +130,7 @@ This file defines how the parts of the system connect and the rules every member
 | Rule | Agreement |
 | :--- | :--- |
 | Chunks of the same line | Joined with **one space** |
-| Lines | Joined with **one line break**, in the original order; empty lines are kept as empty lines |
+| Lines | Joined with **one line break**, in the original order. Empty lines in the Franco input are **not sent to the model**; they are copied into the output as empty lines in the same positions (§1: the cheaper policy) |
 | Scoring | CER, WER and exact match are computed on the **full joined rows**, never on chunks |
 | Context option | A model **MAY** read the previous chunk as extra context, but it only outputs its own chunk |
 
@@ -142,9 +151,9 @@ This file defines how the parts of the system connect and the rules every member
 | # | Applies to | Rule |
 | :---: | :--- | :--- |
 | P1 | Franco | Remove invisible characters (zero-width spaces, direction marks, the byte-order mark) |
-| P2 | Franco | Replace tabs with a space |
+| P2 | Franco | Replace tabs with a space; map the apostrophe variants `’` `‘` `` ` `` `´` to the straight `'` |
 | P3 | Both | Inside each line: collapse repeated spaces into one and trim the ends of the line |
-| P4 | Both | Nothing else changes: **no lowercasing, no digit removal, no letter squashing, no punctuation splitting, no emoji or URL removal, no diacritic removal, no Unicode normalization** |
+| P4 | Both | Nothing else changes: **no lowercasing, no digit removal, no letter squashing, no punctuation splitting, no emoji or URL removal, no diacritic removal, no alef / yaa normalization, no Unicode normalization** |
 
 > **Ablation (Member 1):** a lowercased version of P4 is tested on the tuning data with M1 and one neural model. If it lowers dev CER by more than 0.002, the team **MAY** switch through §11.
 
@@ -200,7 +209,7 @@ Every batch **MUST** contain these fields, with these exact names:
 | Unit | One item = **one chunk**, never a whole row |
 | Order of dimensions | **Batch first** everywhere |
 | Grouping | Chunks of similar length are batched together to reduce padding |
-| Memory | Text is turned into IDs **batch by batch**; the loader never holds all 3.7 million chunks as IDs at once, and never opens the raw CSV |
+| Memory | Text is turned into IDs **batch by batch**; the loader never holds all ~4.7 million chunks as IDs at once, and never opens the raw CSV |
 | CTC option | For M2 the loader can return `tgt` **without** `<sos>` / `<eos>` |
 | Data subset | The loader takes a split name (`train`, `train_tune`, `dev`, `dev_small`) |
 
@@ -266,6 +275,7 @@ The predictor can load any model from this folder alone.
 | Speed | Edit distance is computed with a fast library, because each dev row is about 2,000 characters |
 | Reporting | All three, as decimals with 4 places |
 | Official results | Only from the **full dev split** (3,000 rows). `dev_small` numbers are labelled as such |
+| Diagnostic CER (error analysis only) | Error analysis **MAY** also report CER after normalizing both sides (ى→ي, أإآ→ا, diacritics removed), to show how much error comes from spelling variants. It is never used to pick models or reported as the main score |
 
 ### 8.2 Run names
 `<model>_<features>_<YYYY-MM-DD>_<tag>`, all lowercase, e.g. `m2_f3_2026-12-01_lr3e-4`.
