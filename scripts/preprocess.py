@@ -1,0 +1,482 @@
+"""
+Data pipeline entry point (Member 1).
+
+Stages (each one reads the output of the previous one):
+
+    convert  dataset.csv ──► data/processed/raw.parquet          ← implemented
+    clean    raw.parquet ──► rows_*.parquet                      ← next
+    split    ...                                                 ← later
+    chunk    ...                                                 ← later
+
+Usage (PowerShell, from the project root)
+-----------------------------------------
+    .venv\\Scripts\\python.exe scripts\\preprocess.py convert ^
+        --input data\\raw\\dataset.csv --output data\\processed\\raw.parquet
+
+What "convert" does
+-------------------
+1. Reads the CSV in batches of 50,000 rows with src/preprocessing/reader.py.
+2. Appends every batch to ONE Parquet file (zstd compressed). The text is
+   copied exactly: no cleaning happens here.
+3. Writes a JSON report with counts, character totals and any broken rows.
+4. Re-opens the Parquet file and checks it against what was written and
+   against the numbers measured by the full dataset scan (INTERFACES.md §1).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import sys
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import List, Optional
+
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
+
+# `python scripts/preprocess.py` puts only the scripts/ folder on Python's
+# import path. Adding the project root lets us write `from src... import ...`.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from src.preprocessing.reader import BATCH_SIZE, BadRow, Batch, read_batches  # noqa: E402
+
+# Numbers measured by notebooks/scan_scripts/eda_stats.py on the full
+# dataset.csv. If the conversion lost or changed even one character, the
+# totals read back from Parquet would not match these.
+DATASET_SCAN = {
+    "total_rows_in_csv": 542_947,
+    "franco_chars": 1_254_215_414,
+    "egyptian_chars": 1_085_067_700,
+}
+
+# zstd gives much smaller files than the default (snappy) for Arabic text,
+# which also makes the upload to Kaggle faster.
+COMPRESSION = "zstd"
+
+
+@dataclass
+class ConversionStats:
+    """
+    Everything we count while converting, saved later as the JSON report.
+
+    Example (values after converting the full dataset.csv)
+    -------
+    ConversionStats(input='data/raw/dataset.csv',
+                    output='data/processed/raw.parquet',
+                    has_target=True, rows_written=542947, batches=11,
+                    franco_chars=1254215414, egyptian_chars=1085067700,
+                    first_id=1, last_id=542947, ids_increasing=True,
+                    bad_rows=[], seconds=41.8)
+    """
+
+    input: str
+    output: str
+    has_target: bool = True
+    rows_written: int = 0
+    batches: int = 0
+    franco_chars: int = 0
+    egyptian_chars: int = 0
+    first_id: Optional[int] = None
+    last_id: Optional[int] = None
+    ids_increasing: bool = True
+    bad_rows: List[BadRow] = field(default_factory=list)
+    seconds: float = 0.0
+
+
+def make_schema(has_target: bool) -> pa.Schema:
+    """
+    Describe the columns of the Parquet file.
+
+    Parameters
+    ----------
+    has_target : bool
+        True for dataset.csv, False for test.csv.
+
+    Returns
+    -------
+    pyarrow.Schema
+
+    Examples
+    --------
+    >>> make_schema(True)
+    ID: int64
+    Franco: string
+    Egyptian: string
+    >>> make_schema(False)
+    ID: int64
+    Franco: string
+    """
+    columns = [("ID", pa.int64()), ("Franco", pa.string())]
+    if has_target:
+        columns.append(("Egyptian", pa.string()))
+    return pa.schema(columns)
+
+
+def batch_to_table(batch: Batch, schema: pa.Schema) -> pa.Table:
+    """
+    Turn one Batch (three Python lists) into a pyarrow Table for writing.
+
+    Parameters
+    ----------
+    batch : Batch
+        From read_batches().
+    schema : pyarrow.Schema
+        From make_schema(); fixes the column types.
+
+    Returns
+    -------
+    pyarrow.Table
+
+    Example
+    -------
+    >>> b = Batch(ids=[1, 2], franco=["ana", "enta"], egyptian=["أنا", "أنت"])
+    >>> batch_to_table(b, make_schema(True))
+    pyarrow.Table
+    ID: int64
+    Franco: string
+    Egyptian: string
+    ----
+    ID: [[1,2]]
+    Franco: [["ana","enta"]]
+    Egyptian: [["أنا","أنت"]]
+    """
+    data = {"ID": batch.ids, "Franco": batch.franco}
+    if batch.egyptian is not None:
+        data["Egyptian"] = batch.egyptian
+    return pa.Table.from_pydict(data, schema=schema)
+
+
+def update_stats(stats: ConversionStats, batch: Batch) -> None:
+    """
+    Add one batch's counts to the running totals (changes `stats` in place).
+
+    The character totals use len(), which counts Unicode characters, the same
+    way the dataset scan did. Line breaks count as characters.
+
+    Example
+    -------
+    >>> s = ConversionStats(input="x.csv", output="x.parquet")
+    >>> update_stats(s, Batch(ids=[1, 2], franco=["ab", "c\\nd"], egyptian=["أ", "بت"]))
+    >>> s.rows_written, s.franco_chars, s.egyptian_chars, s.first_id, s.last_id
+    (2, 5, 3, 1, 2)
+    """
+    # IDs must keep increasing across the whole file. If a batch starts with a
+    # smaller ID than the previous batch ended with, the order is broken.
+    if stats.last_id is not None and batch.ids[0] <= stats.last_id:
+        stats.ids_increasing = False
+    if any(a >= b for a, b in zip(batch.ids, batch.ids[1:])):
+        stats.ids_increasing = False
+
+    if stats.first_id is None:
+        stats.first_id = batch.ids[0]
+    stats.last_id = batch.ids[-1]
+
+    stats.rows_written += len(batch)
+    stats.batches += 1
+    stats.franco_chars += sum(len(text) for text in batch.franco)
+    if batch.egyptian is not None:
+        stats.egyptian_chars += sum(len(text) for text in batch.egyptian)
+
+
+def convert_csv_to_parquet(
+    input_path: Path, output_path: Path, batch_size: int = BATCH_SIZE
+) -> ConversionStats:
+    """
+    Copy a Franco CSV into a single Parquet file, batch by batch.
+
+    Only one batch is in memory at a time: each batch is written as one
+    "row group" of the Parquet file and then forgotten.
+
+    Parameters
+    ----------
+    input_path : Path
+        dataset.csv or test.csv.
+    output_path : Path
+        Where to write, e.g. data/processed/raw.parquet. Parent folders are
+        created if needed. An existing file is replaced.
+    batch_size : int
+        Rows per batch / row group.
+
+    Returns
+    -------
+    ConversionStats
+        Counts and totals; see the class for an example.
+
+    Printed while running (example)
+    -------------------------------
+        batch  1: rows      1 - 50000   |  total written:  50,000
+        batch  2: rows  50001 - 100000  |  total written: 100,000
+        ...
+        batch 11: rows 500001 - 542947  |  total written: 542,947
+    """
+    stats = ConversionStats(input=str(input_path), output=str(output_path))
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    started = time.time()
+
+    writer: Optional[pq.ParquetWriter] = None
+    try:
+        for batch in read_batches(input_path, batch_size, stats.bad_rows):
+            if writer is None:
+                # The first batch tells us whether this is dataset.csv
+                # (with answers) or test.csv (without).
+                stats.has_target = batch.egyptian is not None
+                schema = make_schema(stats.has_target)
+                writer = pq.ParquetWriter(output_path, schema, compression=COMPRESSION)
+
+            writer.write_table(batch_to_table(batch, schema))
+            update_stats(stats, batch)
+            print(
+                f"batch {stats.batches:>2}: rows {batch.ids[0]:>6} - {batch.ids[-1]:<7}"
+                f" |  total written: {stats.rows_written:>9,}"
+            )
+    finally:
+        # Always close the writer, even after an error, so the file footer
+        # (which Parquet needs to be readable) gets written.
+        if writer is not None:
+            writer.close()
+
+    stats.seconds = round(time.time() - started, 1)
+    return stats
+
+
+def read_back_totals(parquet_path: Path) -> dict:
+    """
+    Re-open the Parquet file and count rows and characters from the file
+    itself, one row group at a time (so memory stays small).
+
+    Parameters
+    ----------
+    parquet_path : Path
+
+    Returns
+    -------
+    dict
+        Rows, character totals and column names found in the file.
+
+    Example (full dataset.csv)
+    -------
+    >>> read_back_totals(Path("data/processed/raw.parquet"))
+    {'rows': 542947, 'columns': ['ID', 'Franco', 'Egyptian'],
+     'franco_chars': 1254215414, 'egyptian_chars': 1085067700,
+     'row_groups': 11, 'size_mb': 1196.1}
+    """
+    file = pq.ParquetFile(parquet_path)
+    columns = file.schema_arrow.names
+    totals = {
+        "rows": file.metadata.num_rows,
+        "columns": columns,
+        "franco_chars": 0,
+        "egyptian_chars": 0,
+        "row_groups": file.num_row_groups,
+        "size_mb": round(parquet_path.stat().st_size / 1_000_000, 1),
+    }
+    for i in range(file.num_row_groups):
+        group = file.read_row_group(i, columns=[c for c in columns if c != "ID"])
+        # utf8_length counts Unicode characters, exactly like Python's len().
+        totals["franco_chars"] += pc.sum(pc.utf8_length(group["Franco"])).as_py() or 0
+        if "Egyptian" in columns:
+            totals["egyptian_chars"] += pc.sum(pc.utf8_length(group["Egyptian"])).as_py() or 0
+    return totals
+
+
+def verify(
+    stats: ConversionStats, totals: dict, expected: Optional[dict] = None
+) -> List[str]:
+    """
+    Compare what was written, what was read back, and (optionally) what the
+    full dataset scan measured. Returns a list of problems; empty = all good.
+
+    Parameters
+    ----------
+    stats : ConversionStats
+        Counted while writing.
+    totals : dict
+        From read_back_totals().
+    expected : dict, optional
+        Known numbers for this file, e.g. DATASET_SCAN for the full
+        dataset.csv. Leave it out for other files (test.csv, test fixtures).
+
+    Returns
+    -------
+    list of str
+
+    Examples
+    --------
+    Everything matches:
+    >>> verify(stats, totals)
+    []
+
+    A character was lost somewhere:
+    >>> verify(stats, totals)
+    ['Franco characters: written 1,254,215,414 but read back 1,254,215,413']
+    """
+    problems = []
+    expected_columns = ["ID", "Franco", "Egyptian"] if stats.has_target else ["ID", "Franco"]
+
+    if totals["columns"] != expected_columns:
+        problems.append(f"Columns: expected {expected_columns}, found {totals['columns']}")
+    if totals["rows"] != stats.rows_written:
+        problems.append(f"Rows: written {stats.rows_written:,} but read back {totals['rows']:,}")
+    if totals["franco_chars"] != stats.franco_chars:
+        problems.append(
+            f"Franco characters: written {stats.franco_chars:,} "
+            f"but read back {totals['franco_chars']:,}"
+        )
+    if stats.has_target and totals["egyptian_chars"] != stats.egyptian_chars:
+        problems.append(
+            f"Egyptian characters: written {stats.egyptian_chars:,} "
+            f"but read back {totals['egyptian_chars']:,}"
+        )
+    if not stats.ids_increasing:
+        problems.append("IDs are not strictly increasing")
+
+    # Extra check when we know the true numbers (the full dataset.csv).
+    if expected is not None:
+        rows_seen = stats.rows_written + sum(1 for b in stats.bad_rows if b.reason != "blank line")
+        if rows_seen != expected["total_rows_in_csv"]:
+            problems.append(
+                f"Rows written + broken = {rows_seen:,}, "
+                f"scan found {expected['total_rows_in_csv']:,}"
+            )
+        if stats.franco_chars != expected["franco_chars"]:
+            problems.append(
+                f"Franco characters {stats.franco_chars:,} differ from the scan "
+                f"({expected['franco_chars']:,})"
+            )
+        if stats.egyptian_chars != expected["egyptian_chars"]:
+            problems.append(
+                f"Egyptian characters {stats.egyptian_chars:,} differ from the scan "
+                f"({expected['egyptian_chars']:,})"
+            )
+    return problems
+
+
+def show_random_row(parquet_path: Path, seed: int = 42) -> None:
+    """
+    Print one random row (first 200 characters of each column) so a human can
+    see that the Arabic text survived correctly.
+
+    Example output
+    --------------
+        Random row check (ID 144125):
+          Franco  : keta Stephen Goddard fe modontu "Real Science" 3an ezay ...
+          Egyptian: كتب ستيفن جودارد في مدونته "ريل ساينس" عن كيف اكتشف ...
+    """
+    file = pq.ParquetFile(parquet_path)
+    rng = random.Random(seed)
+    group = file.read_row_group(rng.randrange(file.num_row_groups))
+    row = group.slice(rng.randrange(group.num_rows), 1).to_pylist()[0]
+    print(f"\nRandom row check (ID {row['ID']}):")
+    for name in ("Franco", "Egyptian"):
+        if name in row:
+            # repr() shows line breaks as \n, so the row stays on one line.
+            print(f"  {name:<8}: {repr(row[name][:200])}")
+
+
+def write_report(stats: ConversionStats, totals: dict, problems: List[str], path: Path) -> None:
+    """
+    Save everything about the conversion as JSON (for the report and for the
+    team). The JSON lists every broken row with its line number and reason.
+
+    Example content
+    ---------------
+    {
+      "input": "data/raw/dataset.csv",
+      "rows_written": 542947,
+      "franco_chars": 1254215414,
+      "bad_rows": [],          ← dataset.csv has none. A broken row would look like:
+                               {"line": 48213, "reason": "expected 3 fields, found 2",
+                                "preview": "40117,ana mesh 3aref"}
+      "read_back": {"rows": 542947, "size_mb": 1196.1, ...},
+      "problems": [],
+      ...
+    }
+    """
+    report = asdict(stats)
+    report["read_back"] = totals
+    report["problems"] = problems
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def run_convert(args: argparse.Namespace) -> int:
+    """
+    The `convert` stage: convert → read back → verify → report.
+
+    Returns the process exit code: 0 if every check passed, 1 otherwise.
+
+    Example final output
+    --------------------
+        Wrote 542,947 rows in 11 batches (41.8 s) → data/processed/raw.parquet (1196.1 MB)
+        Broken rows: 0 (listed in data/processed/conversion_report.json)
+        All checks passed ✔
+    """
+    input_path = Path(args.input)
+    output_path = Path(args.output)
+    report_path = Path(args.report) if args.report else output_path.with_name("conversion_report.json")
+
+    stats = convert_csv_to_parquet(input_path, output_path, args.batch_size)
+    totals = read_back_totals(output_path)
+    # Compare with the full-scan numbers only when converting the real
+    # dataset.csv; --no-scan-check turns it off (e.g. for a partial file).
+    expected = DATASET_SCAN if input_path.name == "dataset.csv" and not args.no_scan_check else None
+    problems = verify(stats, totals, expected)
+    write_report(stats, totals, problems, report_path)
+
+    print(
+        f"\nWrote {stats.rows_written:,} rows in {stats.batches} batches ({stats.seconds} s)"
+        f" → {output_path} ({totals['size_mb']} MB)"
+    )
+    print(f"Broken rows: {len(stats.bad_rows)} (listed in {report_path})")
+    show_random_row(output_path)
+
+    if problems:
+        print("\nCHECKS FAILED:")
+        for p in problems:
+            print("  -", p)
+        return 1
+    print("\nAll checks passed ✔")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """
+    Define the command-line options.
+
+    Example
+    -------
+    >>> build_parser().parse_args(["convert", "--input", "a.csv", "--output", "b.parquet"])
+    Namespace(stage='convert', input='a.csv', output='b.parquet', report=None,
+              batch_size=50000, no_scan_check=False)
+    """
+    parser = argparse.ArgumentParser(description="Member 1 data pipeline")
+    stages = parser.add_subparsers(dest="stage", required=True)
+
+    convert = stages.add_parser("convert", help="CSV → Parquet, text unchanged")
+    convert.add_argument("--input", default="data/raw/dataset.csv")
+    convert.add_argument("--output", default="data/processed/raw.parquet")
+    convert.add_argument("--report", default=None,
+                         help="JSON report path (default: next to the output)")
+    convert.add_argument("--batch-size", type=int, default=BATCH_SIZE)
+    convert.add_argument("--no-scan-check", action="store_true",
+                         help="skip comparing with the full dataset scan numbers")
+    return parser
+
+
+def main() -> int:
+    # Make Arabic print correctly in Windows terminals.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    args = build_parser().parse_args()
+    if args.stage == "convert":
+        return run_convert(args)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

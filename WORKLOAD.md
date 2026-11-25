@@ -49,7 +49,7 @@ The full scan of `dataset.csv` (`INTERFACES.md` §1) shaped this plan:
 | File | Task |
 | :--- | :--- |
 | `scripts/preprocess.py` | Read the 3 GB CSV in pieces of 50,000 rows (UTF-8 with BOM, multi-line fields) → Parquet → cleaned rows → splits → chunks; log every count kept and dropped |
-| `src/preprocessing/cleaner.py` | Remove the 12 broken or empty rows and the 14 duplicate pairs; remove invisible characters (including the byte-order mark); replace tabs |
+| `src/preprocessing/cleaner.py` | Remove the 12 rows with empty text and the 14 duplicate pairs; remove invisible characters (including the byte-order mark); replace tabs |
 | `src/preprocessing/normalizer.py` | Collapse spaces and trim inside each line; keep case, digits, punctuation and line breaks (`INTERFACES.md` §4); the optional lowercasing used by the ablation |
 | `src/preprocessing/splitter.py` | Dev = 3,000 rows from 4 length buckets, `dev_small` = 200 rows, rest = train; the 200,000-chunk tuning subset; seed 42 |
 | `src/preprocessing/chunker.py` | **Franco-side splitting** (lines → sentences → packs of at most 256 characters); **training alignment** (line pairs → sentence pairs); noise filter 0.6–1.2; **joining** predicted chunks back into rows |

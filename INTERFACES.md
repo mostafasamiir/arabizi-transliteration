@@ -18,7 +18,8 @@ This file defines how the parts of the system connect and the rules every member
 | File | `data/raw/dataset.csv`, 3.25 GB, UTF-8 **with a byte-order mark**, Windows line endings between rows |
 | Columns | `ID`, `Franco`, `Egyptian` |
 | Rows | 542,947; IDs run 1 → 542,947 with no gaps |
-| Broken or empty rows | 12 |
+| Broken rows | **0** (every row has 3 fields and a numeric ID; confirmed by the Parquet conversion) |
+| Rows with empty text | 12 (empty `Franco` or `Egyptian`); kept by the conversion, dropped by cleaning |
 | Exact duplicate pairs | 14 extra copies (negligible) |
 | What a row is | **A whole document, not a sentence.** 97% of rows contain line breaks inside the text field |
 | Franco length per row | median **1,993** characters (322 words, 13 lines); 99th percentile 5,015; max 6,805 |
@@ -87,7 +88,7 @@ This file defines how the parts of the system connect and the rules every member
 | Rule | Agreement |
 | :--- | :--- |
 | Unit of splitting | **The original row (ID)**, done **before** chunking; all chunks of a row stay on the same side. Rows with identical cleaned Franco text stay on the same side |
-| Removed first | The 12 broken or empty rows and the 14 exact duplicate pairs |
+| Removed first | The 12 rows with empty text and the 14 exact duplicate pairs |
 | Sizes | Dev = 3,000 rows · `dev_small` = 200 rows taken from dev · train = the rest |
 | Stratification | Dev is drawn from 4 length buckets: under 1,400 · 1,400–2,000 · 2,000–3,100 · over 3,100 Franco characters (the measured quartiles) |
 | Dev includes unaligned rows | **Yes.** Dev and test are chunked on the Franco side only, so every row can be scored |
