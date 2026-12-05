@@ -123,3 +123,90 @@ def test_convert_round_trip(train_csv, tmp_path):
     assert preprocess.verify(stats, totals) == []
     # With the full dataset's scan numbers, the tiny file must FAIL the check.
     assert preprocess.verify(stats, totals, preprocess.DATASET_SCAN) != []
+
+
+# ---------------------------------------------------------------------------
+# Cleaning (INTERFACES.md §4)
+# ---------------------------------------------------------------------------
+
+from src.preprocessing.cleaner import RowFilter, clean_egyptian, clean_franco  # noqa: E402
+from src.preprocessing.normalizer import lowercase, normalize_spaces  # noqa: E402
+
+
+def test_clean_franco_keeps_case_digits_punctuation_and_repeats():
+    # P4: nothing but invisible characters, tabs, apostrophes and spaces change.
+    text = "ENTA 3amel eh?? Gedaaan 7elw!! 2/3 https://x.com/A?b=1 😂😂 ههههه"
+    assert clean_franco(text) == text
+
+
+def test_clean_franco_rules_p1_p2_p3():
+    raw = "\ufeff  Ana  3ayza\taroo7 \u200fel gam3a\u00a0’ "
+    assert clean_franco(raw) == "Ana 3ayza aroo7 el gam3a '"
+    # Every apostrophe variant becomes a straight one (3' = غ in Arabizi).
+    assert clean_franco("3’ 3‘ 3` 3´") == "3' 3' 3' 3'"
+    # The zero-width joiner inside an emoji sequence is kept.
+    family = "\U0001F468\u200d\U0001F469\u200d\U0001F467"
+    assert clean_franco(family) == family
+
+
+def test_clean_franco_keeps_line_breaks_and_empty_lines():
+    # Leading / trailing / repeated empty lines must survive: the predictor
+    # copies them into the output in the same positions.
+    raw = "\nsatr 1  \n   \n\n  satr 2\n"
+    assert clean_franco(raw) == "\nsatr 1\n\n\nsatr 2\n"
+    assert clean_franco(raw).count("\n") == raw.count("\n")
+    # Windows line breaks inside a field become "\n" (one line break, not two).
+    assert clean_franco("a\r\nb\rc") == "a\nb\nc"
+    # Unicode line / paragraph separators and NEL also become "\n".
+    assert clean_franco("a b c\u0085d") == "a\nb\nc\nd"
+
+
+def test_clean_franco_never_fails_and_is_idempotent():
+    for odd in (None, float("nan"), 3, "", "   ", "\u200f\u200e"):
+        assert isinstance(clean_franco(odd), str)
+    assert clean_franco("   ") == "" and clean_franco("\u200f") == ""
+    sample = "  Ana\t 3ayza\u202b ’ \r\n\n x  "
+    once = clean_franco(sample)
+    assert clean_franco(once) == once
+
+
+def test_clean_egyptian_whitespace_only():
+    # Diacritics (tanween), alef/yaa forms, Latin words, digits and invisible
+    # marks are kept exactly; only whitespace changes.
+    raw = "  جداً   على\tفي إيه NASA 2020\u200f\u00a0\n  آه  "
+    assert clean_egyptian(raw) == "جداً على في إيه NASA 2020\u200f\nآه"
+    assert clean_egyptian(None) == ""
+
+
+def test_normalize_spaces_and_lowercase():
+    assert normalize_spaces(" a  b \n  c ") == "a b\nc"
+    assert lowercase("Ana 3ayza A7MED") == "ana 3ayza a7med"
+
+
+def test_row_filter_drops_empty_and_duplicates_across_batches():
+    f = RowFilter()
+    assert f.keep_mask([1, 2, 3], ["ana", "", "enta"], ["أنا", "ب", ""]) == [True, False, False]
+    # Second batch: an exact copy of row 1 is a duplicate; same Franco with a
+    # different Arabic text is real data and is kept.
+    assert f.keep_mask([4, 5], ["ana", "ana"], ["أنا", "انا"]) == [False, True]
+    assert f.dropped == {"empty text": [2, 3], "duplicate pair": [4]}
+    assert f.n_dropped == 3
+
+
+def test_clean_stage_end_to_end(train_csv, tmp_path):
+    raw = tmp_path / "raw.parquet"
+    preprocess.convert_csv_to_parquet(train_csv, raw)
+    out = tmp_path / "rows_clean.parquet"
+    stats = preprocess.clean_parquet(raw, out)
+
+    # Rows 1, 2, 3 survive; row 6 has empty Franco and is dropped.
+    assert stats.rows_in == 4 and stats.rows_kept == 3
+    assert stats.dropped["empty text"] == [6]
+    assert preprocess.verify_cleaning(stats, out) == []
+    assert not (tmp_path / "rows_clean.parquet.tmp").exists()
+
+    table = pq.read_table(out)
+    assert table.column_names == ["ID", "Franco", "Franco_clean", "Egyptian"]
+    # The raw Franco text is kept next to the cleaned one.
+    assert table["Franco"].to_pylist()[0] == "ana 3ayza\naroo7 el gam3a"
+    assert table["Franco_clean"].to_pylist()[0] == "ana 3ayza\naroo7 el gam3a"

@@ -4,14 +4,14 @@ Data pipeline entry point (Member 1).
 Stages (each one reads the output of the previous one):
 
     convert  dataset.csv ──► data/processed/raw.parquet          ← implemented
-    clean    raw.parquet ──► rows_*.parquet                      ← next
-    split    ...                                                 ← later
+    clean    raw.parquet ──► data/processed/rows_clean.parquet   ← implemented
+    split    rows_clean.parquet ──► rows_{train,dev,dev_small}   ← next
     chunk    ...                                                 ← later
 
 Usage (PowerShell, from the project root)
 -----------------------------------------
-    .venv\\Scripts\\python.exe scripts\\preprocess.py convert ^
-        --input data\\raw\\dataset.csv --output data\\processed\\raw.parquet
+    .venv\\Scripts\\python.exe scripts\\preprocess.py convert
+    .venv\\Scripts\\python.exe scripts\\preprocess.py clean
 
 What "convert" does
 -------------------
@@ -43,6 +43,7 @@ import pyarrow.parquet as pq
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.preprocessing.cleaner import RowFilter, clean_egyptian, clean_franco  # noqa: E402
 from src.preprocessing.reader import BATCH_SIZE, BadRow, Batch, read_batches  # noqa: E402
 
 # Numbers measured by notebooks/scan_scripts/eda_stats.py on the full
@@ -444,6 +445,170 @@ def run_convert(args: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# Stage 2: clean
+# ---------------------------------------------------------------------------
+
+# Column order fixed by INTERFACES.md §3.3 for every rows_*.parquet file.
+ROWS_SCHEMA = pa.schema(
+    [("ID", pa.int64()), ("Franco", pa.string()),
+     ("Franco_clean", pa.string()), ("Egyptian", pa.string())]
+)
+
+
+@dataclass
+class CleaningStats:
+    """
+    Counts collected by the `clean` stage, saved as clean_report.json.
+
+    "changed" counts rows whose text was modified by cleaning; "chars_removed"
+    is how many characters cleaning took away (raw length − cleaned length).
+    """
+
+    input: str
+    output: str
+    rows_in: int = 0
+    rows_kept: int = 0
+    dropped: dict = field(default_factory=dict)
+    franco_rows_changed: int = 0
+    egyptian_rows_changed: int = 0
+    franco_chars_raw: int = 0
+    franco_chars_removed: int = 0
+    egyptian_chars_raw: int = 0
+    egyptian_chars_removed: int = 0
+    seconds: float = 0.0
+
+
+def clean_parquet(input_path: Path, output_path: Path) -> CleaningStats:
+    """
+    Read raw.parquet one row group at a time, clean both texts, drop empty
+    and duplicate rows, and write rows_clean.parquet with the columns
+    ID, Franco (raw), Franco_clean, Egyptian (whitespace-cleaned).
+
+    Printed while running (example)
+    -------------------------------
+        group  1: kept  49,998 / 50,000  |  total kept:  49,998
+    """
+    stats = CleaningStats(input=str(input_path), output=str(output_path))
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = output_path.with_name(output_path.name + ".tmp")
+    started = time.time()
+    row_filter = RowFilter()
+    source = pq.ParquetFile(input_path)
+
+    with pq.ParquetWriter(tmp_path, ROWS_SCHEMA, compression=COMPRESSION) as writer:
+        for i in range(source.num_row_groups):
+            group = source.read_row_group(i)
+            ids = group["ID"].to_pylist()
+            franco = group["Franco"].to_pylist()
+            egyptian_raw = group["Egyptian"].to_pylist()
+
+            franco_clean = [clean_franco(t) for t in franco]
+            egyptian = [clean_egyptian(t) for t in egyptian_raw]
+
+            for raw, cleaned in zip(franco, franco_clean):
+                stats.franco_chars_raw += len(raw)
+                stats.franco_chars_removed += len(raw) - len(cleaned)
+                stats.franco_rows_changed += raw != cleaned
+            for raw, cleaned in zip(egyptian_raw, egyptian):
+                stats.egyptian_chars_raw += len(raw)
+                stats.egyptian_chars_removed += len(raw) - len(cleaned)
+                stats.egyptian_rows_changed += raw != cleaned
+
+            mask = row_filter.keep_mask(ids, franco_clean, egyptian)
+            table = pa.Table.from_pydict(
+                {
+                    "ID": ids,
+                    "Franco": franco,
+                    "Franco_clean": franco_clean,
+                    "Egyptian": egyptian,
+                },
+                schema=ROWS_SCHEMA,
+            ).filter(pa.array(mask))
+            writer.write_table(table)
+
+            stats.rows_in += len(ids)
+            stats.rows_kept += table.num_rows
+            print(
+                f"group {i + 1:>2}: kept {table.num_rows:>7,} / {len(ids):>7,}"
+                f"  |  total kept: {stats.rows_kept:>9,}"
+            )
+
+    # Only a finished file gets the real name, so a crash never leaves a
+    # partial rows_clean.parquet that looks valid.
+    tmp_path.replace(output_path)
+    stats.dropped = row_filter.dropped
+    stats.seconds = round(time.time() - started, 1)
+    return stats
+
+
+def verify_cleaning(stats: CleaningStats, output_path: Path) -> List[str]:
+    """
+    Check the cleaned file: row counts add up, columns are in contract order,
+    IDs are unique and increasing, and no kept row has empty text.
+    Returns a list of problems; empty = all good.
+    """
+    problems = []
+    n_dropped = sum(len(v) for v in stats.dropped.values())
+    if stats.rows_kept + n_dropped != stats.rows_in:
+        problems.append(
+            f"kept {stats.rows_kept:,} + dropped {n_dropped:,} != read {stats.rows_in:,}"
+        )
+    table = pq.read_table(output_path, columns=["ID"])
+    if pq.ParquetFile(output_path).schema_arrow.names != ROWS_SCHEMA.names:
+        problems.append(f"columns are not {ROWS_SCHEMA.names}")
+    if table.num_rows != stats.rows_kept:
+        problems.append(f"file has {table.num_rows:,} rows, expected {stats.rows_kept:,}")
+    ids = table["ID"].to_numpy()
+    if len(ids) > 1 and not (ids[1:] > ids[:-1]).all():
+        problems.append("IDs are not strictly increasing")
+    for col in ("Franco_clean", "Egyptian"):
+        empty = pc.sum(pc.equal(pc.utf8_length(pq.read_table(output_path, columns=[col])[col]), 0)).as_py()
+        if empty:
+            problems.append(f"{empty} kept rows have empty {col}")
+    return problems
+
+
+def run_clean(args: argparse.Namespace) -> int:
+    """
+    The `clean` stage: clean → verify → report. Exit code 0 if all checks pass.
+
+    Example final output
+    --------------------
+        Kept 542,921 of 542,947 rows (dropped: 12 empty text, 14 duplicate pair)
+        All checks passed ✔
+    """
+    input_path = Path(args.input)
+    output_path = Path(args.output)
+    report_path = Path(args.report) if args.report else output_path.with_name("clean_report.json")
+
+    stats = clean_parquet(input_path, output_path)
+    problems = verify_cleaning(stats, output_path)
+
+    report = asdict(stats)
+    report["problems"] = problems
+    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    drops = ", ".join(f"{len(v)} {k}" for k, v in stats.dropped.items())
+    print(f"\nKept {stats.rows_kept:,} of {stats.rows_in:,} rows (dropped: {drops}) in {stats.seconds} s")
+    print(
+        f"Franco: {stats.franco_rows_changed:,} rows changed, "
+        f"{stats.franco_chars_removed:,} characters removed"
+    )
+    print(
+        f"Egyptian: {stats.egyptian_rows_changed:,} rows changed, "
+        f"{stats.egyptian_chars_removed:,} characters removed"
+    )
+    print(f"Report: {report_path}")
+    if problems:
+        print("\nCHECKS FAILED:")
+        for p in problems:
+            print("  -", p)
+        return 1
+    print("\nAll checks passed ✔")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """
     Define the command-line options.
@@ -465,6 +630,12 @@ def build_parser() -> argparse.ArgumentParser:
     convert.add_argument("--batch-size", type=int, default=BATCH_SIZE)
     convert.add_argument("--no-scan-check", action="store_true",
                          help="skip comparing with the full dataset scan numbers")
+
+    clean = stages.add_parser("clean", help="raw.parquet → rows_clean.parquet")
+    clean.add_argument("--input", default="data/processed/raw.parquet")
+    clean.add_argument("--output", default="data/processed/rows_clean.parquet")
+    clean.add_argument("--report", default=None,
+                       help="JSON report path (default: next to the output)")
     return parser
 
 
@@ -475,6 +646,8 @@ def main() -> int:
     args = build_parser().parse_args()
     if args.stage == "convert":
         return run_convert(args)
+    if args.stage == "clean":
+        return run_clean(args)
     return 1
 
 
