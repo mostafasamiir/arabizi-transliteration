@@ -21,7 +21,7 @@ The full scan of `dataset.csv` (`INTERFACES.md` §1) shaped this plan:
 | :--- | :--- |
 | 3.25 GB file, rows span several lines | The CSV is converted to Parquet once (Member 1); nobody else opens the raw CSV |
 | Each row is a **document** (median about 2,000 characters, 13 lines) | Rows are cut into **aligned chunks of at most 256 characters** (Member 1). Models train on chunks; predictions are joined back into rows (Member 4) |
-| Non-empty lines align in 88% of rows, sentences inside them in 99% | The chunker ignores empty lines, aligns by line, then by sentence. Training data is an estimated **4.7 million chunks / 900 million characters** |
+| Non-empty lines align in 88% of rows, sentences inside them in 99% | The chunker ignores empty lines, aligns by line, then by sentence. Training data is **6.94 million chunks / 990 million characters** (measured) |
 | Words rarely align one-to-one (Arabic joins words) | The word-level baseline learns word pairs only from lines with equal word counts (44% of aligned lines) and falls back to character n-grams |
 | 1.25 billion characters in total | "Full" training means a **step budget**, not many epochs. Tuning uses 200,000 chunks |
 | Kaggle sessions stop after 12 hours | The shared trainer **must resume** from checkpoints (Member 3) |

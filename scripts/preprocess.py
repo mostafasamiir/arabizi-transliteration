@@ -6,7 +6,7 @@ Stages (each one reads the output of the previous one):
     convert  dataset.csv ──► data/processed/raw.parquet          ← implemented
     clean    raw.parquet ──► data/processed/rows_clean.parquet   ← implemented
     split    rows_clean.parquet ──► rows_{train,dev,dev_small}   ← implemented
-    chunk    rows_train.parquet ──► chunks_train.parquet         ← next
+    chunk    rows_train.parquet ──► chunks_train.parquet         ← implemented
     chunk    ...                                                 ← later
 
 Usage (PowerShell, from the project root)
@@ -14,6 +14,8 @@ Usage (PowerShell, from the project root)
     .venv\\Scripts\\python.exe scripts\\preprocess.py convert
     .venv\\Scripts\\python.exe scripts\\preprocess.py clean
     .venv\\Scripts\\python.exe scripts\\preprocess.py split
+    .venv\\Scripts\\python.exe scripts\\preprocess.py chunk --limit-rows 50000   (quick sample)
+    .venv\\Scripts\\python.exe scripts\\preprocess.py chunk                      (full)
 
 What "convert" does
 -------------------
@@ -48,7 +50,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.preprocessing.cleaner import RowFilter, clean_egyptian, clean_franco  # noqa: E402
 from src.preprocessing.reader import BATCH_SIZE, BadRow, Batch, read_batches  # noqa: E402
-from src.preprocessing import splitter  # noqa: E402
+from src.preprocessing import chunker, splitter  # noqa: E402
 
 # Numbers measured by notebooks/scan_scripts/eda_stats.py on the full
 # dataset.csv. If the conversion lost or changed even one character, the
@@ -797,6 +799,211 @@ def run_split(args: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# Stage 4: chunk
+# ---------------------------------------------------------------------------
+
+# Column order fixed by INTERFACES.md §3.3.
+CHUNKS_SCHEMA = pa.schema(
+    [("chunk_id", pa.string()), ("ID", pa.int64()), ("k", pa.int32()),
+     ("Franco_clean", pa.string()), ("Egyptian", pa.string())]
+)
+
+
+def chunk_rows(rows_path: Path, output_path: Path, cfg: dict, limit_rows: Optional[int] = None) -> dict:
+    """
+    Align every training row into (Franco, Arabic) chunks and write
+    chunks_train.parquet. Returns the counts for chunk_report.json, plus the
+    list of chunk IDs (key "_chunk_ids", removed before saving the report).
+
+    limit_rows: only the first N rows (the quick 50,000-row sample).
+    """
+    max_chars = cfg["chunking"]["max_chars"]
+    noise = tuple(cfg["chunking"]["noise_filter"])
+    closers = cfg["chunking"].get("closers", True)
+    comma_split = cfg["chunking"].get("comma_split", True)
+    stats = {
+        "input": str(rows_path), "output": str(output_path),
+        "max_chars": max_chars, "noise_filter": list(noise),
+        "closers": closers, "comma_split": comma_split, "comma_pieces": 0,
+        "rows_in": 0, "rows_aligned": 0, "rows_dropped": 0,
+        "chunks": 0, "franco_chars_in": 0, "franco_chars_kept": 0, "egyptian_chars_kept": 0,
+        "line_pairs_by_sentence": 0, "line_pairs_whole": 0,
+        "dropped": {}, "dropped_franco_chars": {},
+    }
+    lengths: List[int] = []
+    chunk_ids: List[str] = []
+    tmp_path = output_path.with_name(output_path.name + ".tmp")
+    source = pq.ParquetFile(rows_path)
+
+    with pq.ParquetWriter(tmp_path, CHUNKS_SCHEMA, compression=COMPRESSION) as writer:
+        for g in range(source.num_row_groups):
+            if limit_rows is not None and stats["rows_in"] >= limit_rows:
+                break
+            group = source.read_row_group(g, columns=["ID", "Franco_clean", "Egyptian"])
+            if limit_rows is not None:
+                group = group.slice(0, limit_rows - stats["rows_in"])
+            cols = {name: [] for name in CHUNKS_SCHEMA.names}
+            for row_id, fr, eg in zip(group["ID"].to_pylist(), group["Franco_clean"].to_pylist(),
+                                      group["Egyptian"].to_pylist()):
+                stats["rows_in"] += 1
+                stats["franco_chars_in"] += len(fr)
+                r = chunker.align_row(fr, eg, max_chars, noise, closers, comma_split)
+                stats["comma_pieces"] += r.comma_pieces
+                stats["rows_dropped" if r.row_dropped else "rows_aligned"] += 1
+                stats["line_pairs_by_sentence"] += r.sentence_lines
+                stats["line_pairs_whole"] += r.whole_lines
+                for reason, n in r.dropped.items():
+                    stats["dropped"][reason] = stats["dropped"].get(reason, 0) + n
+                    stats["dropped_franco_chars"][reason] = (
+                        stats["dropped_franco_chars"].get(reason, 0) + r.dropped_chars[reason])
+                for k, (fr_chunk, eg_chunk) in enumerate(r.pairs):
+                    cid = f"{row_id}_{k}"
+                    cols["chunk_id"].append(cid)
+                    cols["ID"].append(row_id)
+                    cols["k"].append(k)
+                    cols["Franco_clean"].append(fr_chunk)
+                    cols["Egyptian"].append(eg_chunk)
+                    chunk_ids.append(cid)
+                    lengths.append(len(fr_chunk))
+                    stats["franco_chars_kept"] += len(fr_chunk)
+                    stats["egyptian_chars_kept"] += len(eg_chunk)
+            writer.write_table(pa.Table.from_pydict(cols, schema=CHUNKS_SCHEMA))
+            stats["chunks"] = len(chunk_ids)
+            print(f"group {g + 1:>2}: rows {stats['rows_in']:>9,}  |  chunks {stats['chunks']:>10,}")
+    tmp_path.replace(output_path)
+
+    if lengths:
+        lengths.sort()
+        stats["chunk_franco_length"] = {
+            "mean": round(sum(lengths) / len(lengths), 1),
+            "p50": lengths[len(lengths) // 2],
+            "p95": lengths[int(len(lengths) * 0.95)],
+            "max": lengths[-1],
+        }
+    stats["_chunk_ids"] = chunk_ids
+    return stats
+
+
+def chunk_ending(text: str) -> str:
+    """
+    How a chunk that is NOT the last of its line ends: at a sentence end,
+    at a clause end (comma), or in the middle of a sentence ("word cut").
+    Word cuts are the pieces training never sees whole.
+
+    >>> chunk_ending('ana gay.'), chunk_ending('madrasa?"'), chunk_ending('ana gay,'), chunk_ending('ana')
+    ('sentence', 'sentence', 'clause', 'word cut')
+    """
+    t = text.rstrip("\"'”’»)]")
+    if t.endswith((".", "!", "?", "؟")):
+        return "sentence"
+    if t.endswith((",", "،")):
+        return "clause"
+    return "word cut"
+
+
+def check_round_trip(rows_path: Path, max_chars: int, closers: bool = True, comma_split: bool = True) -> dict:
+    """
+    For every row of rows_path (the dev split): split the Franco side into
+    chunks and join the chunks straight back. The result must equal
+    Franco_clean exactly, and no chunk may be longer than max_chars.
+    Also counts chunks per row (useful for timing the predictor).
+    """
+    texts = pq.read_table(rows_path, columns=["ID", "Franco_clean"]).to_pydict()
+    failures, n_chunks, too_long = [], 0, 0
+    endings = {"sentence": 0, "clause": 0, "word cut": 0}
+    for row_id, text in zip(texts["ID"], texts["Franco_clean"]):
+        plan = chunker.split_row(text, max_chars, closers, comma_split)
+        n_chunks += len(plan.chunks)
+        too_long += sum(len(c.text) > max_chars for c in plan.chunks)
+        for c, nxt in zip(plan.chunks, plan.chunks[1:]):
+            if nxt.line == c.line:  # not the last chunk of its line
+                endings[chunk_ending(c.text)] += 1
+        if chunker.join_row(plan, [c.text for c in plan.chunks]) != text:
+            failures.append(row_id)
+    return {
+        "rows": len(texts["ID"]), "chunks": n_chunks,
+        "chunks_per_row": round(n_chunks / max(len(texts["ID"]), 1), 1),
+        "chunks_over_max": too_long, "failed_ids": failures[:20], "failed": len(failures),
+        "mid_line_chunk_endings": endings,
+    }
+
+
+def run_chunk(args: argparse.Namespace) -> int:
+    """
+    The `chunk` stage: align training rows into chunks, pick the 200,000
+    tuning chunk IDs (full run only), check split → join on every dev row,
+    verify and report. Exit code 0 if all checks pass.
+    """
+    cfg = load_base_config(Path(args.config))
+    rows_path = Path(args.input)
+    output_path = Path(args.output) if args.output else (
+        rows_path.with_name("chunks_train.parquet") if args.limit_rows is None
+        else rows_path.with_name(f"chunks_train_{args.limit_rows // 1000}k.parquet"))
+    report_path = output_path.with_name(output_path.stem.replace("chunks_", "chunk_report_") + ".json") \
+        if args.limit_rows is not None else output_path.with_name("chunk_report.json")
+
+    started = time.time()
+    stats = chunk_rows(rows_path, output_path, cfg, args.limit_rows)
+    chunk_ids = stats.pop("_chunk_ids")
+
+    problems = []
+    if args.limit_rows is None:
+        tune = splitter.sample_ids(chunk_ids, cfg["split"]["train_tune_chunks"], cfg["seed"])
+        tune_path = Path(args.splits_dir) / "train_tune_chunk_ids.txt"
+        splitter.write_ids(tune_path, tune)
+        stats["train_tune_chunks"] = len(tune)
+        stats["train_tune_file"] = str(tune_path)
+
+    dev_rows = Path(args.dev_rows)
+    if dev_rows.exists():
+        stats["dev_round_trip"] = check_round_trip(
+            dev_rows, cfg["chunking"]["max_chars"],
+            cfg["chunking"].get("closers", True), cfg["chunking"].get("comma_split", True))
+        if stats["dev_round_trip"]["failed"] or stats["dev_round_trip"]["chunks_over_max"]:
+            problems.append(f"dev round trip: {stats['dev_round_trip']}")
+
+    table = pq.read_table(output_path, columns=["chunk_id", "Franco_clean"])
+    if table.num_rows != stats["chunks"]:
+        problems.append(f"file has {table.num_rows:,} chunks, expected {stats['chunks']:,}")
+    if pq.ParquetFile(output_path).schema_arrow.names != CHUNKS_SCHEMA.names:
+        problems.append(f"columns are not {CHUNKS_SCHEMA.names}")
+    if pc.count_distinct(table["chunk_id"]).as_py() != table.num_rows:
+        problems.append("chunk_id values are not unique")
+    if table.num_rows and pc.max(pc.utf8_length(table["Franco_clean"])).as_py() > cfg["chunking"]["max_chars"]:
+        problems.append("a chunk is longer than max_chars")
+    if stats["rows_aligned"] + stats["rows_dropped"] != stats["rows_in"]:
+        problems.append("aligned + dropped rows != rows read")
+
+    stats["seconds"] = round(time.time() - started, 1)
+    stats["problems"] = problems
+    report_path.write_text(json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    kept = stats["franco_chars_kept"] / max(stats["franco_chars_in"], 1)
+    print(f"\nRows: {stats['rows_in']:,} read, {stats['rows_aligned']:,} aligned, "
+          f"{stats['rows_dropped']:,} skipped (line counts differ)")
+    print(f"Chunks: {stats['chunks']:,} ({stats['franco_chars_kept']:,} Franco characters, {kept:.1%} of input)"
+          f" in {stats['seconds']} s")
+    print(f"Line pairs: {stats['line_pairs_by_sentence']:,} by sentence, {stats['line_pairs_whole']:,} kept whole;"
+          f" long pieces paired by comma: {stats['comma_pieces']:,}")
+    for reason, n in stats["dropped"].items():
+        print(f"  dropped ({reason}): {n:,}")
+    if "chunk_franco_length" in stats:
+        print(f"Chunk length: {stats['chunk_franco_length']}")
+    if "dev_round_trip" in stats:
+        d = stats["dev_round_trip"]
+        print(f"Dev split → join: {d['rows'] - d['failed']:,}/{d['rows']:,} rows exact, "
+              f"{d['chunks_per_row']} chunks per row; mid-line chunk endings {d['mid_line_chunk_endings']}")
+    print(f"Output: {output_path}\nReport: {report_path}")
+    if problems:
+        print("\nCHECKS FAILED:")
+        for p in problems:
+            print("  -", p)
+        return 1
+    print("\nAll checks passed ✔")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """
     Define the command-line options.
@@ -831,6 +1038,17 @@ def build_parser() -> argparse.ArgumentParser:
     split.add_argument("--config", default="configs/base.yaml")
     split.add_argument("--force", action="store_true",
                        help="overwrite existing (frozen) split files")
+
+    chunk = stages.add_parser("chunk", help="rows_train.parquet → chunks_train.parquet")
+    chunk.add_argument("--input", default="data/processed/rows_train.parquet")
+    chunk.add_argument("--output", default=None,
+                       help="default: chunks_train.parquet, or chunks_train_<N>k.parquet with --limit-rows")
+    chunk.add_argument("--limit-rows", type=int, default=None,
+                       help="only the first N training rows (quick sample; no tuning list is written)")
+    chunk.add_argument("--dev-rows", default="data/processed/rows_dev.parquet",
+                       help="rows used for the split → join round-trip check")
+    chunk.add_argument("--splits-dir", default="data/splits")
+    chunk.add_argument("--config", default="configs/base.yaml")
     return parser
 
 
@@ -845,6 +1063,8 @@ def main() -> int:
         return run_clean(args)
     if args.stage == "split":
         return run_split(args)
+    if args.stage == "chunk":
+        return run_chunk(args)
     return 1
 
 

@@ -61,7 +61,7 @@ The system reads **only the Franco text** and writes the matching **Egyptian Ara
 
 **Handling the size:**
 - The CSV is read once, in pieces of 50,000 rows, and saved as Parquet. Every later step reads the Parquet files.
-- For training, rows are cut into **aligned chunks of at most 256 Franco characters**: first by non-empty line, then by sentence. That gives an estimated 4.7 million chunks. At prediction time the chunks are joined back, and scores are always computed on full rows.
+- For training, rows are cut into **aligned chunks of at most 256 Franco characters**: first by non-empty line, then by sentence (long sentences by comma). That gives 6.94 million chunks. At prediction time the chunks are joined back, and scores are always computed on full rows.
 - Training runs can resume from a checkpoint, because Kaggle sessions stop after 12 hours.
 
 ---
@@ -96,7 +96,7 @@ The system reads **only the Franco text** and writes the matching **Egyptian Ara
 ### 4.1 Preprocessing (final decisions; see `INTERFACES.md` §2 and §4)
 | Decision | Reason |
 | :--- | :--- |
-| Keep letter case (no lowercasing) | 76% of rows contain capitals, which mark names and English terms that are written differently in Arabic. With about 900M training characters, the extra symbols cause no sparsity. Lowercasing is tested as an ablation. |
+| Keep letter case (no lowercasing) | 76% of rows contain capitals, which mark names and English terms that are written differently in Arabic. With about 990M training characters, the extra symbols cause no sparsity. Lowercasing is tested as an ablation. |
 | Keep every digit | `3`, `2` and `7` are among the most common characters in the input. |
 | Do **not** squash repeated letters | The model learns from the data that `gedaaan` → `جدا`; squashing would lose counts such as `ههههه`. |
 | Do **not** split punctuation | 99.9% of `?` in the target are attached to the word, so character models must copy that exactly. |

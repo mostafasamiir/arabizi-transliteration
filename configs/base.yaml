@@ -34,3 +34,8 @@ chunking:
   max_chars: 256
   # Training chunks whose Arabic ÷ Franco length is outside this range are dropped.
   noise_filter: [0.6, 1.2]
+  # Sentence ends also after closing quotes / brackets: 'madrasa?" "sa7' → 2 sentences.
+  closers: true
+  # Long sentences are cut at commas first; in training, long sentence pairs
+  # with the same number of commas are paired clause by clause.
+  comma_split: true
