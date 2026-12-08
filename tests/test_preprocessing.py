@@ -210,3 +210,65 @@ def test_clean_stage_end_to_end(train_csv, tmp_path):
     # The raw Franco text is kept next to the cleaned one.
     assert table["Franco"].to_pylist()[0] == "ana 3ayza\naroo7 el gam3a"
     assert table["Franco_clean"].to_pylist()[0] == "ana 3ayza\naroo7 el gam3a"
+
+
+# ---------------------------------------------------------------------------
+# Splitting (INTERFACES.md §3.2)
+# ---------------------------------------------------------------------------
+
+import pyarrow as pa  # noqa: E402
+
+from src.preprocessing import splitter  # noqa: E402
+
+
+def test_allocate_and_buckets():
+    assert sum(splitter.allocate(3000, [136208, 136542, 133551, 136620])) == 3000
+    assert splitter.allocate(200, [50, 50, 50, 50]) == [50, 50, 50, 50]
+    assert [splitter.length_bucket(n) for n in (1399, 1400, 3100)] == [0, 1, 3]
+
+
+def test_select_stratified_keeps_groups_whole_and_is_deterministic():
+    ids = list(range(1, 401))
+    lengths = [500 + (i % 4) * 1000 for i in ids]  # 100 rows in each bucket
+    keys = [splitter.group_key(f"text {i}") for i in ids]
+    # Rows 1 and 5 share a text (same bucket): they must be chosen together or not at all.
+    keys[4] = keys[0]
+    for seed in range(20):
+        chosen = set(splitter.select_stratified(ids, lengths, keys, 40, seed))
+        assert len(chosen) == 40
+        assert (1 in chosen) == (5 in chosen)
+        per_bucket = [sum(splitter.length_bucket(lengths[i - 1]) == b for i in chosen) for b in range(4)]
+        assert per_bucket == [10, 10, 10, 10]
+    assert splitter.select_stratified(ids, lengths, keys, 40, 42) == \
+        splitter.select_stratified(list(reversed(ids)), list(reversed(lengths)), list(reversed(keys)), 40, 42)
+
+
+def test_sample_ids_fixed():
+    chunk_ids = [f"{i}_0" for i in range(1000)]
+    a = splitter.sample_ids(chunk_ids, 100, seed=42)
+    assert a == splitter.sample_ids(chunk_ids, 100, seed=42) and len(set(a)) == 100
+    assert splitter.sample_ids(chunk_ids[:5], 100, seed=42) == chunk_ids[:5]
+
+
+def test_split_stage_end_to_end(tmp_path):
+    n = 120
+    texts = [f"satr {i} ana 3ayza\nsatr tani {i}" + "x" * (i * 30) for i in range(1, n + 1)]
+    texts[1] = texts[0]  # rows 1 and 2: same Franco text → same side
+    table = pa.Table.from_pydict(
+        {"ID": list(range(1, n + 1)), "Franco": texts, "Franco_clean": texts,
+         "Egyptian": ["عربي"] * n},
+        schema=preprocess.ROWS_SCHEMA,
+    )
+    rows = tmp_path / "rows_clean.parquet"
+    pq.write_table(table, rows, row_group_size=50)
+    cfg = {"seed": 42, "split": {"dev_rows": 20, "dev_small_rows": 8, "length_buckets": [1400, 2000, 3100]}}
+
+    report = preprocess.split_rows(rows, tmp_path, tmp_path / "splits", cfg)
+    assert preprocess.verify_split(report, rows, tmp_path, tmp_path / "splits") == []
+    s = report["splits"]
+    assert (s["train"]["rows"], s["dev"]["rows"], s["dev_small"]["rows"]) == (100, 20, 8)
+
+    dev = set(splitter.read_ids(tmp_path / "splits" / "dev_ids.txt"))
+    assert (1 in dev) == (2 in dev)
+    assert pq.read_table(tmp_path / "rows_dev.parquet").column_names == \
+        ["ID", "Franco", "Franco_clean", "Egyptian"]
