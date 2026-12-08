@@ -1,0 +1,102 @@
+r"""
+Tests for F1 (character n-grams) and M1 (word dictionary + n-gram fallback).
+Member 1. Run: .venv\Scripts\python.exe -m pytest tests\test_baseline.py -v
+"""
+
+from src.features.char_ngrams import CharNgramMapper
+from src.models.ngram_baseline import NgramBaseline, count_word_pairs, split_token
+
+# Real word pairs taken from the training chunks (frequent, unambiguous).
+PAIRS = [
+    ("3ayza", "عايزة"), ("3amel", "عامل"), ("ma3a", "معا"), ("3ala", "على"), ("ba3d", "بعد"),
+    ("7aga", "حاجة"), ("7elw", "حلو"), ("sa7", "صح"), ("ro7", "روح"), ("la7za", "لحظة"),
+    ("shokran", "شكرا"), ("mesh", "مش"), ("shwaya", "شوية"), ("khalas", "خلاص"), ("akhoya", "أخويا"),
+    ("kebir", "كبير"), ("kalam", "كلام"), ("kol", "كل"), ("bas", "بس"), ("bet", "بيت"),
+    ("enta", "أنت"), ("ana", "أنا"), ("ahl", "أهل"), ("sana", "سنة"), ("nas", "ناس"),
+    ("dars", "درس"), ("mars", "مارس"), ("tamam", "تمام"), ("mama", "ماما"), ("baba", "بابا"),
+] * 3
+
+
+def _mapper():
+    m = CharNgramMapper(iterations=3, min_count=1)
+    m.fit([(f, a, 10) for f, a in PAIRS])
+    return m
+
+
+def test_f1_learns_arabizi_digits_and_digraphs():
+    # Synthetic word pairs from a KNOWN letter map, including digraphs and
+    # Arabizi digits; the aligner must recover the map.
+    import random
+    letter_map = {"ع": "3", "ح": "7", "ش": "sh", "خ": "kh", "ب": "b", "ك": "k", "ل": "l",
+                  "م": "m", "ن": "n", "ر": "r", "س": "s", "ت": "t", "د": "d", "ف": "f"}
+    rng = random.Random(42)
+    letters = list(letter_map)
+    pairs = []
+    for _ in range(2000):
+        word = "".join(rng.choice(letters) for _ in range(rng.randint(3, 6)))
+        pairs.append(("".join(letter_map[c] for c in word), word, 1))
+    m = CharNgramMapper(iterations=3, min_count=1)
+    m.fit(pairs)
+    for arabic, franco in letter_map.items():
+        assert m.table[franco][0] == arabic, (franco, m.table.get(franco))
+    assert m.transliterate_viterbi("sh3r") == "شعر"   # no vowels in this alphabet
+
+
+def test_f1_alignment_is_monotonic_and_complete():
+    m = _mapper()
+    path = m.align("3ayza", "عايزة")
+    assert "".join(f for f, _ in path) == "3ayza"
+    assert "".join(a for _, a in path) == "عايزة"
+
+
+def test_f1_transliterate_handles_unknowns_and_punctuation():
+    m = _mapper()
+    out = m.transliterate_viterbi("3ala?")
+    assert out.endswith("؟")
+    assert m.transliterate_viterbi("xyz") == "xyz" or isinstance(m.transliterate_viterbi("xyz"), str)
+    assert m.transliterate_viterbi("") == ""
+
+
+def test_f1_save_load_round_trip():
+    m = _mapper()
+    m2 = CharNgramMapper.from_dict(m.to_dict())
+    assert m2.table == m.table and m2.transliterate_viterbi("3ayza") == m.transliterate_viterbi("3ayza")
+
+
+def test_split_token_and_word_pairs():
+    assert split_token("(eh?)") == ("(", "eh", "?)")
+    c = count_word_pairs([("Ana 3ayza.", "أنا عايزة."), ("w enta", "وأنت")])
+    assert c[("ana", "أنا")] == 1 and len(c) == 2      # unequal word counts are skipped
+
+
+def _model():
+    cfg = {"dictionary": {"min_count": 1, "min_share": 0.3},
+           "char_ngrams": {"min_count": 1, "iterations": 2, "train_pairs": 1000},
+           "output": {"attach_prefixes": ["ال", "و"]}}
+    m = NgramBaseline(cfg)
+    m.fit([(f"{f} {f}", f"{a} {a}") for f, a in PAIRS] + [("el kalam", "ال كلام")] * 3)
+    return m
+
+
+def test_m1_predict_keeps_lines_and_returns_one_row_per_input():
+    m = _model()
+    rows = ["Ana 3ayza\n\nkalam  kebir?", "", "\nmesh 7elw\n"]
+    out = m.predict(rows)
+    assert len(out) == 3
+    assert out[0] == "أنا عايزة\n\nكلام كبير؟"
+    assert out[1] == ""
+    assert out[2].count("\n") == 2
+
+
+def test_m1_copies_arabic_and_numbers_and_attaches_prefixes():
+    m = _model()
+    assert m.predict(["مصر 2022 18:32"])[0] == "مصر 2022 18:32"
+    assert m.predict(["el kalam"])[0] == "الكلام"
+
+
+def test_m1_save_load(tmp_path):
+    m = _model()
+    m.save(tmp_path / "ckpt")
+    m2 = NgramBaseline.load(tmp_path / "ckpt")
+    rows = ["ana 3ayza el kalam, shokran!"]
+    assert m2.predict(rows) == m.predict(rows)

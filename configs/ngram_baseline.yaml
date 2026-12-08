@@ -1,0 +1,32 @@
+# M1: word dictionary + character n-gram fallback (Member 1).
+# Builds on configs/base.yaml. Copy this file for a new experiment.
+model: M1
+features: F1
+
+data:
+  # Chunks used to build the dictionary (from chunks_train.parquet, in file
+  # order). 7,000,000 = the full pool (6.9M): CER 0.1488 vs 0.1584 with 2M.
+  max_chunks: 7000000
+
+dictionary:
+  # A Franco word is kept only with its most frequent Arabic spelling, and
+  # only if it was seen at least min_count times...
+  min_count: 2
+  # ...and that spelling has at least this share of its occurrences.
+  min_share: 0.3
+
+char_ngrams:
+  max_n: 4
+  iterations: 3
+  min_count: 3
+  # Word pairs used to learn the n-gram table: the most frequent dominant
+  # pairs (seen >= 3 times, share >= 0.5).
+  train_pairs: 60000
+  # viterbi (best segmentation) or greedy (longest match first)
+  decoding: viterbi
+
+output:
+  # Arabic writes these one-letter words joined to the next word
+  # ("el mawdoo3" → "الموضوع", "w enta" → "وأنت"); a translated token equal to
+  # one of them is attached to the following word.
+  attach_prefixes: ["ال", "و", "ب", "ل", "ف", "لل", "بال", "وال", "فال", "كال"]
