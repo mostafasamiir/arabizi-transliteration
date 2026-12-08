@@ -272,3 +272,146 @@ def test_split_stage_end_to_end(tmp_path):
     assert (1 in dev) == (2 in dev)
     assert pq.read_table(tmp_path / "rows_dev.parquet").column_names == \
         ["ID", "Franco", "Franco_clean", "Egyptian"]
+
+
+# ---------------------------------------------------------------------------
+# Chunking (INTERFACES.md §3.4)
+# ---------------------------------------------------------------------------
+
+from src.preprocessing import chunker  # noqa: E402
+
+
+def _round_trip(text, max_chars=chunker.MAX_CHARS):
+    plan = chunker.split_row(text, max_chars)
+    return chunker.join_row(plan, [c.text for c in plan.chunks]), plan
+
+
+def test_split_join_round_trip_on_tricky_rows():
+    tricky = [
+        "",
+        "ana",
+        "\nsatr 1\n\n\nsatr 2\n",                      # leading / trailing / repeated empty lines
+        "3.5 kilo... w 7.2? aywa! tamam. ",            # dots without spaces, trailing space-free end
+        "x" * 700 + " y",                              # one word longer than 3 chunks
+        " ".join(["kalma"] * 200),                     # a 1,199-character sentence
+        "a. " * 150 + "b",                             # 151 tiny sentences
+        "عرض تقديمي 7addit 3an؟ tamam",                # Arabic question mark
+    ]
+    for text in tricky:
+        text = clean_franco(text)
+        joined, plan = _round_trip(text)
+        assert joined == text
+        assert all(len(c.text) <= chunker.MAX_CHARS for c in plan.chunks)
+        assert all(c.text for c in plan.chunks)        # no empty chunk is sent to the model
+
+
+def test_split_row_packs_like_the_example_row():
+    # The sentence lengths of dev row 5860, lines 0 and 2.
+    def sentences(*lens):
+        return " ".join(("s" * (n - 1)) + "." for n in lens)
+    plan = chunker.split_row(sentences(32, 90, 126, 166) + "\n\n" + sentences(97, 160, 49))
+    assert [(c.line, len(c.text)) for c in plan.chunks] == [(0, 250), (0, 166), (2, 97), (2, 210)]
+    assert plan.n_lines == 3
+
+
+def test_chunks_never_cross_a_line_break():
+    plan = chunker.split_row("a\nb\nc")
+    assert [(c.line, c.text) for c in plan.chunks] == [(0, "a"), (1, "b"), (2, "c")]
+
+
+def test_join_row_puts_empty_lines_back_and_checks_count():
+    plan = chunker.split_row("\nana gay.\n\nenta fein?")
+    assert chunker.join_row(plan, ["أنا جاي.", "أنت فين؟"]) == "\nأنا جاي.\n\nأنت فين؟"
+    with pytest.raises(ValueError):
+        chunker.join_row(plan, ["one output only"])
+
+
+def test_align_row_pairs_lines_and_sentences():
+    fr = "ana gay. enta fein?\n\ntamam keda"
+    eg = "أنا جاي. أنت فين؟\nتمام كده"
+    r = chunker.align_row(fr, eg, max_chars=12)
+    assert r.pairs == [("ana gay.", "أنا جاي."), ("enta fein?", "أنت فين؟"), ("tamam keda", "تمام كده")]
+    assert (r.sentence_lines, r.whole_lines, r.row_dropped) == (2, 0, False)
+
+
+def test_align_row_keeps_line_whole_when_sentence_counts_differ():
+    r = chunker.align_row("ana gay. enta fein?", "أنا جاي وأنت فين؟")
+    assert r.pairs == [("ana gay. enta fein?", "أنا جاي وأنت فين؟")]
+    assert r.whole_lines == 1
+
+
+def test_align_row_drops_bad_pieces():
+    # Different numbers of non-empty lines → the row is skipped.
+    assert chunker.align_row("a\nb", "ا").row_dropped
+    # Arabic far shorter than Franco (ratio < 0.6) → noise.
+    r = chunker.align_row("ana mesh 3aref 7aga khales", "لا")
+    assert r.pairs == [] and r.dropped == {chunker.DROP_NOISE: 1}
+    # A sentence over max_chars that cannot be paired finer is dropped; the
+    # rest of the line survives.
+    long_fr = "k" * 30 + "."
+    r = chunker.align_row(long_fr + " ana gay.", "ك" * 30 + ". أنا جاي.", max_chars=20)
+    assert r.pairs == [("ana gay.", "أنا جاي.")]
+    assert r.dropped == {chunker.DROP_TOO_LONG: 1}
+
+
+def test_chunk_stage_end_to_end(tmp_path):
+    rows = pa.Table.from_pydict(
+        {"ID": [1, 2, 3],
+         "Franco": ["x", "x", "x"],
+         "Franco_clean": ["ana gay. enta fein?\n\ntamam keda", "satr 1\nsatr 2", "ana 3ayza aroo7"],
+         "Egyptian": ["أنا جاي. أنت فين؟\nتمام كده", "سطر واحد", "أنا عايزة أروح"]},
+        schema=preprocess.ROWS_SCHEMA,
+    )
+    rows_path = tmp_path / "rows_train.parquet"
+    pq.write_table(rows, rows_path)
+    cfg = {"seed": 42, "chunking": {"max_chars": 12, "noise_filter": [0.6, 1.2]}}
+    stats = preprocess.chunk_rows(rows_path, tmp_path / "chunks_train.parquet", cfg)
+
+    assert (stats["rows_aligned"], stats["rows_dropped"]) == (2, 1)
+    table = pq.read_table(tmp_path / "chunks_train.parquet")
+    assert table.column_names == ["chunk_id", "ID", "k", "Franco_clean", "Egyptian"]
+    # Row 2: line counts differ → skipped. Row 3: one 15-character sentence
+    # over max_chars=12 that cannot be paired finer → dropped.
+    assert table["chunk_id"].to_pylist() == ["1_0", "1_1", "1_2"]
+    assert stats["dropped"][chunker.DROP_TOO_LONG] == 1
+    assert stats["_chunk_ids"] == table["chunk_id"].to_pylist()
+    # Round trip on the same rows.
+    rt = preprocess.check_round_trip(rows_path, 12)
+    assert rt["failed"] == 0 and rt["chunks_over_max"] == 0
+
+
+def test_fix1_sentence_ends_after_closing_quotes():
+    line = 'zy msaln "hena kelma madrasa?" "sa7, 7ot sab3\'ak." (keda!) tamam'
+    assert chunker.split_sentences(line) == [
+        'zy msaln "hena kelma madrasa?"', '"sa7, 7ot sab3\'ak."', "(keda!)", "tamam"]
+    # Without the fix no boundary is found: every end is followed by a quote or bracket.
+    assert len(chunker.split_sentences(line, closers=False)) == 1
+    # Arabic side: closing ” and » count too.
+    assert chunker.split_sentences("قال ”إزيك؟” وبعدين «تمام.» خلاص") == ["قال ”إزيك؟”", "وبعدين «تمام.»", "خلاص"]
+
+
+def test_fix2_long_sentence_cut_at_commas_and_round_trip():
+    # 102-character clauses: packing between words would fill chunks to ~256
+    # and cut mid-clause; comma splitting cuts after 2 clauses (205 characters).
+    clause = "kalma " * 16 + "kalma,"
+    sentence = " ".join([clause] * 4) + " akher"
+    plan = chunker.split_row(sentence)
+    assert all(c.text.endswith(",") for c in plan.chunks[:-1])   # every cut is at a comma
+    assert chunker.join_row(plan, [c.text for c in plan.chunks]) == sentence
+    # Without comma_split the cuts can land between any two words.
+    plain = chunker.split_row(sentence, comma_split=False)
+    assert not all(c.text.endswith(",") for c in plain.chunks[:-1])
+
+
+def test_fix2_align_pairs_long_sentences_by_clause():
+    fr_clause, eg_clause = "ana gay bokra " * 9 + "ya basha,", "أنا جاي بكرة " * 9 + "يا باشا،"
+    fr = " ".join([fr_clause] * 3)                # one 405-character sentence, 3 clauses
+    eg = " ".join([eg_clause] * 3)
+    r = chunker.align_row(fr, eg)
+    assert r.comma_pieces == 1 and not r.dropped
+    assert " ".join(f for f, _ in r.pairs) == fr and " ".join(e for _, e in r.pairs) == eg
+    # Different comma counts → cannot be paired finer → dropped as before.
+    r = chunker.align_row(fr, eg.replace("،", "", 1))
+    assert r.pairs == [] and r.dropped == {chunker.DROP_TOO_LONG: 1}
+    # With the switch off, the long pair is dropped.
+    assert chunker.align_row(fr, eg, comma_split=False).dropped == {chunker.DROP_TOO_LONG: 1}

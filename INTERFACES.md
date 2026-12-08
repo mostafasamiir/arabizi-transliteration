@@ -53,13 +53,13 @@ This file defines how the parts of the system connect and the rules every member
 | :--- | :--- | :--- |
 | File loading | Read the CSV **once**, in pieces of 50,000 rows, with UTF-8-with-BOM encoding and a large field-size limit; save as **Parquet** | 3.25 GB file, multi-line fields; Parquet loads in seconds |
 | Training unit | **Aligned chunks of at most 256 Franco characters**, built from lines, then sentences (§3.4) | Rows are documents (median 2,000 characters). Non-empty lines align in 88% of rows and sentences inside them 99% of the time; words do not |
-| Training data used | Only rows whose **non-empty** line counts match (88%) | Gives an estimated **4.7 million chunks / 900 million characters**, far more than the time allows; unaligned rows add risk, not value |
+| Training data used | Only rows whose **non-empty** line counts match (88%) | Gives **6.94 million chunks / 990 million Franco characters** (measured, `chunk_report.json`), far more than the time allows; unaligned rows add risk, not value |
 | Empty lines | **Ignored** when pairing lines for training; **copied from the Franco input** when joining predictions | Ignoring them raises usable rows from 69% to 88%; copying them is the cheaper of the two output policies |
 | Prediction and scoring | Predict chunk by chunk, join back into full rows; **score full rows** | The test set is scored per row |
 | Dev split | **3,000 rows** (about 6 million characters), plus **`dev_small` = 200 rows** taken from it | Millions of characters already give a stable CER; a bigger dev set would make decoding too slow |
 | Tuning data | **200,000 chunks** (about 40 million characters) | Fast hyper-parameter search |
-| "Full" training | As many steps as the time budget allows, from the full chunk pool, up to 1 epoch | One epoch of about 900M characters will not finish before the deadline anyway |
-| Letter case | **Keep it** (do **not** lowercase) | Case marks names and English terms that are written differently in Arabic; with about 900M characters, the extra 26 symbols are no sparsity problem. Member 1 tests lowercasing as an ablation |
+| "Full" training | As many steps as the time budget allows, from the full chunk pool, up to 1 epoch | One epoch of about 990M characters will not finish before the deadline anyway |
+| Letter case | **Keep it** (do **not** lowercase) | Case marks names and English terms that are written differently in Arabic; with about 990M characters, the extra 26 symbols are no sparsity problem. Member 1 tests lowercasing as an ablation |
 | Digits | **Keep all** | `3`, `2`, `7` are among the most common characters |
 | Repeated letters | **Do not squash** | The model learns that `gedaaan` → `جدا` from the data; squashing would lose `ههههه` counts |
 | Punctuation | **Do not split** | 99.9% of `?` in the target are attached to the word |
@@ -110,8 +110,8 @@ This file defines how the parts of the system connect and the rules every member
 
 **Franco-side splitting rule** (the same at training time and at prediction time):
 1. Split the row at line breaks.
-2. Split each line into sentences after `.` `!` `?` `؟` followed by a space.
-3. A sentence longer than 256 characters is cut at word boundaries into pieces of at most 256.
+2. Split each line into sentences after `.` `!` `?` `؟` followed by a space, also when up to two closing quotes or brackets (`"` `'` `”` `’` `»` `)` `]`) sit between the punctuation and the space: `madrasa?" "sa7` → `madrasa?"` | `"sa7`.
+3. A sentence longer than 256 characters is cut at commas (`,` `،`) first; a clause still longer than 256 is cut at word boundaries, and a single word longer than 256 in the middle. The pieces are packed back together up to 256.
 4. Consecutive sentences **of the same line** are packed together while the chunk stays at most **256** characters. A chunk never crosses a line break.
 
 **Training alignment** (training data only):
@@ -122,6 +122,7 @@ This file defines how the parts of the system connect and the rules every member
 | Line pairing | The n-th non-empty Franco line is paired with the n-th non-empty Arabic line |
 | Sentence pairing | If a line pair has the same number of sentences on both sides (99% do), sentences are paired; otherwise the whole line is one piece |
 | Packing | Paired pieces are packed with the rule above; the Arabic side takes exactly the same pieces |
+| Long sentence pairs | A piece whose Franco side is over 256 characters is paired **clause by clause** if both sides have the same number of commas (`,` `،`); clauses still over 256 are dropped |
 | Too long | Pieces whose Franco side is over 256 characters and cannot be paired more finely are dropped |
 | Noise filter | Chunks with Arabic ÷ Franco length outside 0.6 – 1.2 are dropped |
 | Logging | The number of rows, chunks and characters kept and dropped is logged and reported |
@@ -129,7 +130,7 @@ This file defines how the parts of the system connect and the rules every member
 **Joining predictions back:**
 | Rule | Agreement |
 | :--- | :--- |
-| Chunks of the same line | Joined with **one space** |
+| Chunks of the same line | Joined with **one space**, or with **nothing** after a chunk that ends inside an over-long word (each `Chunk` records its separator; use `join_row()`) |
 | Lines | Joined with **one line break**, in the original order. Empty lines in the Franco input are **not sent to the model**; they are copied into the output as empty lines in the same positions (§1: the cheaper policy) |
 | Scoring | CER, WER and exact match are computed on the **full joined rows**, never on chunks |
 | Context option | A model **MAY** read the previous chunk as extra context, but it only outputs its own chunk |
@@ -151,8 +152,8 @@ This file defines how the parts of the system connect and the rules every member
 | # | Applies to | Rule |
 | :---: | :--- | :--- |
 | P1 | Franco | Remove invisible characters (zero-width spaces, direction marks, the byte-order mark) |
-| P2 | Franco | Replace tabs with a space; map the apostrophe variants `’` `‘` `` ` `` `´` to the straight `'` |
-| P3 | Both | Inside each line: collapse repeated spaces into one and trim the ends of the line |
+| P2 | Franco | Map the apostrophe variants `’` `‘` `` ` `` `´` to the straight `'` |
+| P3 | Both | Tabs, no-break spaces and other space characters become a normal space; Windows line breaks (CR LF), a lone CR and the Unicode line / paragraph separators become a normal line break; inside each line, collapse repeated spaces into one and trim the ends of the line |
 | P4 | Both | Nothing else changes: **no lowercasing, no digit removal, no letter squashing, no punctuation splitting, no emoji or URL removal, no diacritic removal, no alef / yaa normalization, no Unicode normalization** |
 
 > **Ablation (Member 1):** a lowercased version of P4 is tested on the tuning data with M1 and one neural model. If it lowers dev CER by more than 0.002, the team **MAY** switch through §11.
@@ -209,7 +210,7 @@ Every batch **MUST** contain these fields, with these exact names:
 | Unit | One item = **one chunk**, never a whole row |
 | Order of dimensions | **Batch first** everywhere |
 | Grouping | Chunks of similar length are batched together to reduce padding |
-| Memory | Text is turned into IDs **batch by batch**; the loader never holds all ~4.7 million chunks as IDs at once, and never opens the raw CSV |
+| Memory | Text is turned into IDs **batch by batch**; the loader never holds all ~6.9 million chunks as IDs at once, and never opens the raw CSV |
 | CTC option | For M2 the loader can return `tgt` **without** `<sos>` / `<eos>` |
 | Data subset | The loader takes a split name (`train`, `train_tune`, `dev`, `dev_small`) |
 
@@ -354,6 +355,9 @@ Saved to `experiments/results/<run_name>.json`:
 | Date | Change | Proposed by | Approved by |
 | :--- | :--- | :--- | :--- |
 | | First version, based on the full dataset scan | Team | All |
+| 2026-12-08 | §4 P2/P3: no-break and other space characters become a space (132 in Franco, 444 in Arabic), and every line-break form becomes a normal line break (none in `dataset.csv`; protects `test.csv`). Tabs moved from P2 to P3 | Member 1 | *pending: M2, M3, M4* |
+| 2026-12-08 | §3.4: sentences also end after closing quotes / brackets; long sentences cut at commas before word boundaries; long training pairs paired clause by clause when comma counts match; join uses each chunk's separator. On 50k rows: Franco characters kept 73.9% → 79.2%, dev chunks ending mid-sentence 10.3% → 1.1%, length-ratio profile of the added chunks unchanged | Member 1 | *pending: M2, M3, M4* |
+| 2026-12-08 | §2: measured chunk pool 6.94M chunks / 990M Franco characters (was an estimate of 4.7M / 900M) | Member 1 | *pending: M2, M3, M4* |
 
 ---
 
