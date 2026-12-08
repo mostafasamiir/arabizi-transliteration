@@ -1,0 +1,36 @@
+# Shared settings for every script and model config (INTERFACES.md §9).
+# Owner: Member 1. Model configs (ngram_baseline.yaml, bilstm_ctc.yaml, ...)
+# build on this file; do not edit it for one experiment, copy a model config.
+
+seed: 42
+
+# All paths are relative to data_dir, so the same config runs locally
+# (data_dir: data) and on Kaggle (data_dir: /kaggle/input/<team-dataset>).
+data_dir: data
+
+paths:
+  raw_csv: raw/dataset.csv
+  test_csv: raw/test.csv
+  raw_parquet: processed/raw.parquet
+  rows_clean: processed/rows_clean.parquet
+  rows_train: processed/rows_train.parquet
+  rows_dev: processed/rows_dev.parquet
+  rows_dev_small: processed/rows_dev_small.parquet
+  chunks_train: processed/chunks_train.parquet
+  splits_dir: splits
+
+# Split names used by the data loader (INTERFACES.md §3.2).
+splits: [train, train_tune, dev, dev_small]
+
+split:
+  dev_rows: 3000
+  dev_small_rows: 200
+  # Franco_clean length bucket edges (characters) = the measured quartiles.
+  # Buckets: < 1400 · 1400-2000 · 2000-3100 · >= 3100
+  length_buckets: [1400, 2000, 3100]
+  train_tune_chunks: 200000
+
+chunking:
+  max_chars: 256
+  # Training chunks whose Arabic ÷ Franco length is outside this range are dropped.
+  noise_filter: [0.6, 1.2]

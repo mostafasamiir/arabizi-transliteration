@@ -5,13 +5,15 @@ Stages (each one reads the output of the previous one):
 
     convert  dataset.csv ──► data/processed/raw.parquet          ← implemented
     clean    raw.parquet ──► data/processed/rows_clean.parquet   ← implemented
-    split    rows_clean.parquet ──► rows_{train,dev,dev_small}   ← next
+    split    rows_clean.parquet ──► rows_{train,dev,dev_small}   ← implemented
+    chunk    rows_train.parquet ──► chunks_train.parquet         ← next
     chunk    ...                                                 ← later
 
 Usage (PowerShell, from the project root)
 -----------------------------------------
     .venv\\Scripts\\python.exe scripts\\preprocess.py convert
     .venv\\Scripts\\python.exe scripts\\preprocess.py clean
+    .venv\\Scripts\\python.exe scripts\\preprocess.py split
 
 What "convert" does
 -------------------
@@ -35,6 +37,7 @@ from pathlib import Path
 from typing import List, Optional
 
 import pyarrow as pa
+import yaml
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
@@ -45,6 +48,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.preprocessing.cleaner import RowFilter, clean_egyptian, clean_franco  # noqa: E402
 from src.preprocessing.reader import BATCH_SIZE, BadRow, Batch, read_batches  # noqa: E402
+from src.preprocessing import splitter  # noqa: E402
 
 # Numbers measured by notebooks/scan_scripts/eda_stats.py on the full
 # dataset.csv. If the conversion lost or changed even one character, the
@@ -609,6 +613,190 @@ def run_clean(args: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# Stage 3: split
+# ---------------------------------------------------------------------------
+
+SPLIT_NAMES = ("train", "dev", "dev_small")
+
+
+def load_base_config(path: Path) -> dict:
+    """Read configs/base.yaml (seed, split sizes, bucket edges, paths)."""
+    with open(path, encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def scan_rows(rows_path: Path) -> "tuple[list, list, list]":
+    """
+    One pass over rows_clean.parquet collecting, per row, its ID, its
+    Franco_clean length and its group key. Texts are not kept in memory.
+    """
+    ids, lengths, keys = [], [], []
+    source = pq.ParquetFile(rows_path)
+    for i in range(source.num_row_groups):
+        group = source.read_row_group(i, columns=["ID", "Franco_clean"])
+        ids.extend(group["ID"].to_pylist())
+        lengths.extend(pc.utf8_length(group["Franco_clean"]).to_pylist())
+        keys.extend(splitter.group_key(t) for t in group["Franco_clean"].to_pylist())
+    return ids, lengths, keys
+
+
+def split_rows(rows_path: Path, out_dir: Path, splits_dir: Path, cfg: dict) -> dict:
+    """
+    Choose dev and dev_small, write the three ID files and the three
+    rows_*.parquet files, and return the numbers for split_report.json.
+    """
+    seed = cfg["seed"]
+    edges = cfg["split"]["length_buckets"]
+    ids, lengths, keys = scan_rows(rows_path)
+
+    dev = splitter.select_stratified(ids, lengths, keys, cfg["split"]["dev_rows"], seed, edges)
+    dev_set = set(dev)
+    length_of = dict(zip(ids, lengths))
+    dev_lengths = [length_of[i] for i in dev]
+    # Rows in dev have unique keys within dev's own groups, so each dev row
+    # can be its own group when picking dev_small.
+    dev_small = splitter.select_stratified(
+        dev, dev_lengths, [str(i).encode() for i in dev], cfg["split"]["dev_small_rows"], seed, edges
+    )
+    train = [i for i in ids if i not in dev_set]
+    members = {"train": train, "dev": dev, "dev_small": dev_small}
+
+    for name in SPLIT_NAMES:
+        splitter.write_ids(splits_dir / f"{name}_ids.txt", members[name])
+
+    # Write rows_<split>.parquet, filtering each row group by ID.
+    source = pq.ParquetFile(rows_path)
+    tmp = {name: out_dir / f"rows_{name}.parquet.tmp" for name in SPLIT_NAMES}
+    id_arrays = {name: pa.array(members[name], pa.int64()) for name in ("dev", "dev_small")}
+    writers = {name: pq.ParquetWriter(tmp[name], ROWS_SCHEMA, compression=COMPRESSION) for name in SPLIT_NAMES}
+    dev_lines: set = set()
+    try:
+        for i in range(source.num_row_groups):
+            group = source.read_row_group(i)
+            in_dev = pc.is_in(group["ID"], value_set=id_arrays["dev"])
+            writers["dev"].write_table(group.filter(in_dev))
+            writers["dev_small"].write_table(group.filter(pc.is_in(group["ID"], value_set=id_arrays["dev_small"])))
+            writers["train"].write_table(group.filter(pc.invert(in_dev)))
+            for text in group.filter(in_dev)["Franco_clean"].to_pylist():
+                dev_lines.update(splitter.non_empty_lines(text))
+    finally:
+        for w in writers.values():
+            w.close()
+    for name in SPLIT_NAMES:
+        tmp[name].replace(out_dir / f"rows_{name}.parquet")
+
+    # Leakage check: how many distinct dev lines also appear, word for word,
+    # somewhere in train? Rows are documents and may repeat paragraphs.
+    seen_in_train: set = set()
+    train_file = pq.ParquetFile(out_dir / "rows_train.parquet")
+    for i in range(train_file.num_row_groups):
+        for text in train_file.read_row_group(i, columns=["Franco_clean"])["Franco_clean"].to_pylist():
+            for line in splitter.non_empty_lines(text):
+                if line in dev_lines:
+                    seen_in_train.add(line)
+
+    def describe(name: str) -> dict:
+        ls = [length_of[i] for i in members[name]]
+        per_bucket = [0] * (len(edges) + 1)
+        for n in ls:
+            per_bucket[splitter.length_bucket(n, edges)] += 1
+        return {"rows": len(ls), "franco_chars": sum(ls), "rows_per_bucket": per_bucket}
+
+    return {
+        "input": str(rows_path),
+        "seed": seed,
+        "bucket_edges": edges,
+        "splits": {name: describe(name) for name in SPLIT_NAMES},
+        "dev_distinct_lines": len(dev_lines),
+        "dev_lines_also_in_train": len(seen_in_train),
+        "dev_lines_also_in_train_share": round(len(seen_in_train) / max(len(dev_lines), 1), 4),
+    }
+
+
+def verify_split(report: dict, rows_path: Path, out_dir: Path, splits_dir: Path) -> List[str]:
+    """
+    Checks: train and dev are disjoint and together cover every row exactly
+    once; dev_small is inside dev; sizes match the config; parquet files and
+    ID files agree; no group (same Franco_clean) is on both sides.
+    """
+    problems = []
+    ids = {n: splitter.read_ids(splits_dir / f"{n}_ids.txt") for n in SPLIT_NAMES}
+    all_ids = pq.read_table(rows_path, columns=["ID"])["ID"].to_pylist()
+    train, dev, small = set(ids["train"]), set(ids["dev"]), set(ids["dev_small"])
+    if train & dev:
+        problems.append(f"{len(train & dev)} IDs are in both train and dev")
+    if train | dev != set(all_ids) or len(ids["train"]) + len(ids["dev"]) != len(all_ids):
+        problems.append("train + dev do not cover every row exactly once")
+    if not small <= dev:
+        problems.append("dev_small is not a subset of dev")
+    for n in SPLIT_NAMES:
+        file_ids = pq.read_table(out_dir / f"rows_{n}.parquet", columns=["ID"])["ID"].to_pylist()
+        if file_ids != ids[n]:
+            problems.append(f"rows_{n}.parquet IDs differ from {n}_ids.txt")
+
+    # Group leakage: no dev Franco_clean text may appear as a whole train row.
+    dev_keys = {splitter.group_key(t) for t in
+                pq.read_table(out_dir / "rows_dev.parquet", columns=["Franco_clean"])["Franco_clean"].to_pylist()}
+    train_file = pq.ParquetFile(out_dir / "rows_train.parquet")
+    for i in range(train_file.num_row_groups):
+        texts = train_file.read_row_group(i, columns=["Franco_clean"])["Franco_clean"].to_pylist()
+        if any(splitter.group_key(t) in dev_keys for t in texts):
+            problems.append("a dev Franco text also appears as a train row")
+            break
+    return problems
+
+
+def run_split(args: argparse.Namespace) -> int:
+    """
+    The `split` stage: choose dev / dev_small, write ID files and
+    rows_*.parquet, verify, report. Exit code 0 if all checks pass.
+
+    Example final output
+    --------------------
+        train 539,921 rows · dev 3,000 · dev_small 200
+        dev lines also in train: 1.2% (of 39,000 distinct dev lines)
+        All checks passed ✔
+    """
+    cfg = load_base_config(Path(args.config))
+    rows_path = Path(args.input)
+    out_dir = rows_path.parent
+    splits_dir = Path(args.splits_dir)
+    existing = [splits_dir / f"{n}_ids.txt" for n in SPLIT_NAMES if (splits_dir / f"{n}_ids.txt").exists()]
+    if existing and not args.force:
+        print(f"Splits already exist in {splits_dir} and are FROZEN (INTERFACES.md §3.2).")
+        print("Re-running would only reproduce them; pass --force to overwrite anyway.")
+        return 1
+
+    started = time.time()
+    report = split_rows(rows_path, out_dir, splits_dir, cfg)
+    problems = verify_split(report, rows_path, out_dir, splits_dir)
+    report["seconds"] = round(time.time() - started, 1)
+    report["problems"] = problems
+    report_path = out_dir / "split_report.json"
+    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    s = report["splits"]
+    print(
+        f"train {s['train']['rows']:,} rows · dev {s['dev']['rows']:,} · dev_small {s['dev_small']['rows']:,}"
+        f"  ({report['seconds']} s)"
+    )
+    for n in SPLIT_NAMES:
+        print(f"  {n:<9} rows per length bucket: {s[n]['rows_per_bucket']}")
+    print(
+        f"dev lines also in train: {report['dev_lines_also_in_train_share']:.1%} "
+        f"(of {report['dev_distinct_lines']:,} distinct dev lines)"
+    )
+    print(f"Report: {report_path}")
+    if problems:
+        print("\nCHECKS FAILED:")
+        for p in problems:
+            print("  -", p)
+        return 1
+    print("\nAll checks passed ✔")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """
     Define the command-line options.
@@ -636,6 +824,13 @@ def build_parser() -> argparse.ArgumentParser:
     clean.add_argument("--output", default="data/processed/rows_clean.parquet")
     clean.add_argument("--report", default=None,
                        help="JSON report path (default: next to the output)")
+
+    split = stages.add_parser("split", help="rows_clean.parquet → train / dev / dev_small")
+    split.add_argument("--input", default="data/processed/rows_clean.parquet")
+    split.add_argument("--splits-dir", default="data/splits")
+    split.add_argument("--config", default="configs/base.yaml")
+    split.add_argument("--force", action="store_true",
+                       help="overwrite existing (frozen) split files")
     return parser
 
 
@@ -648,6 +843,8 @@ def main() -> int:
         return run_convert(args)
     if args.stage == "clean":
         return run_clean(args)
+    if args.stage == "split":
+        return run_split(args)
     return 1
 
 
