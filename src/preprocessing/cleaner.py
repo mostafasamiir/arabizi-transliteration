@@ -4,8 +4,8 @@ The shared cleaning function (INTERFACES.md §4) and the row filter.
 Two jobs live here:
 
 1. Text cleaning, one string at a time
-   - clean_franco(text):   rules P1 + P2 + P3 on the Franco input
-   - clean_egyptian(text): whitespace clean-up only on the Arabic target
+   - clean_franco(text):   rules P1 + P2 + P3 + P5 on the Franco input
+   - clean_egyptian(text): rules P3 + P5 + P6 on the Arabic target
 
    Training, evaluation, test prediction and the demo MUST all call
    clean_franco(), so the model always sees input cleaned the same way.
@@ -14,12 +14,20 @@ Two jobs live here:
    - RowFilter drops rows whose text is empty after cleaning and exact
      duplicate pairs, and remembers which IDs it dropped and why.
 
+Rules added after the course notes (2026-12-09):
+   P5  emoji are removed from both sides (the test set has none)
+   P6  digits on the ARABIC side become Arabic-Indic: 0-9 and Persian
+       digits become the digits U+0660..U+0669, because the test answers write
+       numbers that way. Franco digits are never touched: 3, 2, 7 are letters.
+
 What the cleaning does NOT do (rule P4): no lowercasing, no digit removal,
-no squashing of repeated letters, no punctuation splitting, no emoji or URL
-removal, no diacritic removal, no alef / yaa normalization, no Unicode
-normalization. Each of those would either delete information the model needs
-(3, 2, 7 are letters in Arabizi) or change the Arabic reference the score is
-computed against.
+no squashing of repeated letters, no punctuation splitting, no URL removal,
+no diacritic removal, no alef / yaa normalization, no Unicode normalization.
+Each of those would either delete information the model needs or change the
+Arabic reference the score is computed against.
+
+Removing copied foreign words (rule P7) needs both texts of a row, so it is
+not here: see src/preprocessing/noise.py.
 
     Franco  "﻿Ana  3ayza\taroo7 ‏el gam3a ’ \r\nbokra"
         P1  remove invisible characters   → "Ana  3ayza\taroo7 el gam3a ’ \r\nbokra"
@@ -30,8 +38,9 @@ computed against.
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Sequence
+from typing import Dict, List, Optional, Sequence
 
 from src.preprocessing.normalizer import SPACE_TABLE, normalize_spaces, unify_line_breaks
 
@@ -44,8 +53,8 @@ from src.preprocessing.normalizer import SPACE_TABLE, normalize_spaces, unify_li
 # only add noise to the input.
 #
 # Kept on purpose: the zero-width JOINER (U+200D, 24 in Franco) and NON-JOINER
-# (U+200C). They are part of emoji sequences (👨‍👩‍👧) and of letter shaping;
-# the target keeps them, so the model must be able to copy them.
+# (U+200C) are part of letter shaping. A joiner inside an emoji sequence is
+# removed together with the emoji by rule P5.
 INVISIBLE_CHARS = (
     "​"      # zero-width space
     "‎"      # left-to-right mark
@@ -74,10 +83,71 @@ _FRANCO_TABLE: Dict[int, "str | None"] = {
     **{ord(c): "'" for c in APOSTROPHE_VARIANTS},
 }
 
-# The Arabic side gets whitespace clean-up only: tabs (144 in the target) and
-# no-break spaces (444) become spaces. Nothing else changes, because the
-# hidden reference is scored exactly as written.
-_EGYPTIAN_TABLE: Dict[int, str] = dict(SPACE_TABLE)
+
+
+# ---------------------------------------------------------------------------
+# P5: emoji (both sides)
+# ---------------------------------------------------------------------------
+# 7,184 rows (1.3%) contain emoji. Covered: the pictograph planes
+# U+1F000..U+1FAFF (faces, flags, skin tones), misc symbols and dingbats
+# U+2600..U+27BF (except the stars U+2605/U+2606, which are text symbols),
+# U+2B00..U+2BFF stars/arrows used as emoji, and the joiners that glue an
+# emoji sequence together: variation selector U+FE0F, keycap U+20E3 and a
+# zero-width joiner U+200D next to an emoji. Arrows (U+2190..U+21FF) are
+# punctuation in this data, so they stay.
+_EMOJI_CHAR = (
+    "[\U0001F000-\U0001FAFF\u2600-\u2604\u2607-\u27BF\u2B00-\u2BFF]"
+)
+EMOJI = re.compile(
+    "(?:\u200D?" + _EMOJI_CHAR + "[\uFE0F\u20E3]?)+\u200D?|[\uFE0F\u20E3]"
+)
+
+
+def remove_emoji(text: str) -> str:
+    """
+    Remove emoji characters and emoji sequences (rule P5).
+
+    Spaces are not touched here; the cleaning functions collapse them after.
+
+    >>> remove_emoji("tamam \U0001F60A\U0001F60A")
+    'tamam '
+    >>> remove_emoji("masr \U0001F1EA\U0001F1EC!")
+    'masr !'
+    >>> remove_emoji("a \u2192 b \u2605")          # arrows and stars stay
+    'a \u2192 b \u2605'
+    """
+    return EMOJI.sub("", text)
+
+
+# ---------------------------------------------------------------------------
+# P6: Arabic-Indic digits (Arabic side only)
+# ---------------------------------------------------------------------------
+# 66.6% of target rows write numbers with 0-9, 11.8% with the Arabic-Indic
+# digits, 13 rows with Persian digits. The test answers use Arabic-Indic.
+ARABIC_DIGITS = "".join(chr(0x0660 + d) for d in range(10))
+_DIGIT_TABLE: Dict[int, str] = {
+    **{ord(str(d)): ARABIC_DIGITS[d] for d in range(10)},
+    **{0x06F0 + d: ARABIC_DIGITS[d] for d in range(10)},
+}
+
+
+def to_arabic_digits(text: str) -> str:
+    """
+    Turn 0-9 and Persian digits into Arabic-Indic digits (rule P6).
+
+    Use it on Arabic text only: the Arabic target in the pipeline, and model
+    outputs before they are scored or submitted. Never on Franco input.
+
+    >>> to_arabic_digits("سنة 2024") == "سنة " + "\u0662\u0660\u0662\u0664"
+    True
+    """
+    return text.translate(_DIGIT_TABLE)
+
+
+# The Arabic side: tabs (144 in the target) and no-break spaces (444) become
+# spaces (P3), digits become Arabic-Indic (P6). Letters are never changed,
+# because the hidden reference is scored exactly as written.
+_EGYPTIAN_TABLE: Dict[int, str] = {**SPACE_TABLE, **_DIGIT_TABLE}
 
 
 def clean_franco(text) -> str:
@@ -112,19 +182,19 @@ def clean_franco(text) -> str:
     """
     if not isinstance(text, str):
         return ""
-    text = text.translate(_FRANCO_TABLE)
+    text = remove_emoji(text.translate(_FRANCO_TABLE))
     text = unify_line_breaks(text)
     return normalize_spaces(text)
 
 
 def clean_egyptian(text) -> str:
     """
-    Whitespace clean-up of the Arabic target (training data only).
+    Clean the Arabic target (training and dev data).
 
     Tabs and no-break spaces become spaces, line breaks are unified, and
-    spaces are collapsed and trimmed inside each line. Letters, diacritics,
-    Latin words, digits, emojis and invisible marks are left exactly as they
-    are.
+    spaces are collapsed and trimmed inside each line (P3); emoji are removed
+    (P5); digits become Arabic-Indic (P6). Letters, diacritics, Latin words
+    and invisible marks are left exactly as they are.
 
     Examples
     --------
@@ -132,12 +202,14 @@ def clean_egyptian(text) -> str:
     'أنا عايزة أروح'
     >>> clean_egyptian("جداً\\u200f")          # diacritics and marks are kept
     'جداً\\u200f'
+    >>> clean_egyptian("سنة 2024 \U0001F60A") == "سنة \u0662\u0660\u0662\u0664"
+    True
     >>> clean_egyptian(None)
     ''
     """
     if not isinstance(text, str):
         return ""
-    text = text.translate(_EGYPTIAN_TABLE)
+    text = remove_emoji(text.translate(_EGYPTIAN_TABLE))
     text = unify_line_breaks(text)
     return normalize_spaces(text)
 
@@ -148,6 +220,7 @@ def clean_egyptian(text) -> str:
 
 DROP_EMPTY = "empty text"
 DROP_DUPLICATE = "duplicate pair"
+DROP_MOSTLY_ARABIC = "Franco mostly Arabic script"
 
 
 @dataclass
@@ -156,6 +229,8 @@ class RowFilter:
     Decides which rows of the dataset are kept, batch after batch.
 
     A row is dropped when
+      - the caller marked its Franco side as mostly Arabic script
+        ("Franco mostly Arabic script", see noise.MOSTLY_ARABIC), or
       - its cleaned Franco or cleaned Arabic text is empty ("empty text"), or
       - the same (cleaned Franco, cleaned Arabic) pair was already seen in an
         earlier row ("duplicate pair"); the FIRST copy is kept.
@@ -173,11 +248,11 @@ class RowFilter:
     >>> f.keep_mask([1, 2, 3, 4], ["ana", "", "ana", "enta"], ["أنا", "ب", "أنا", "أنت"])
     [True, False, False, True]
     >>> f.dropped
-    {'empty text': [2], 'duplicate pair': [3]}
+    {'Franco mostly Arabic script': [], 'empty text': [2], 'duplicate pair': [3]}
     """
 
     dropped: Dict[str, List[int]] = field(
-        default_factory=lambda: {DROP_EMPTY: [], DROP_DUPLICATE: []}
+        default_factory=lambda: {DROP_MOSTLY_ARABIC: [], DROP_EMPTY: [], DROP_DUPLICATE: []}
     )
     _seen: set = field(default_factory=set, repr=False)
 
@@ -186,13 +261,19 @@ class RowFilter:
         ids: Sequence[int],
         franco_clean: Sequence[str],
         egyptian_clean: Sequence[str],
+        mostly_arabic: Optional[Sequence[bool]] = None,
     ) -> List[bool]:
         """
         Return one True (keep) / False (drop) per row of the batch, and record
         the dropped IDs in self.dropped.
         """
         mask = []
-        for row_id, fr, eg in zip(ids, franco_clean, egyptian_clean):
+        flags = mostly_arabic if mostly_arabic is not None else [False] * len(ids)
+        for row_id, fr, eg, arabic in zip(ids, franco_clean, egyptian_clean, flags):
+            if arabic:
+                self.dropped[DROP_MOSTLY_ARABIC].append(row_id)
+                mask.append(False)
+                continue
             if not fr or not eg:
                 self.dropped[DROP_EMPTY].append(row_id)
                 mask.append(False)

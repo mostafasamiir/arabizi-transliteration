@@ -53,10 +53,10 @@ This file defines how the parts of the system connect and the rules every member
 | :--- | :--- | :--- |
 | File loading | Read the CSV **once**, in pieces of 50,000 rows, with UTF-8-with-BOM encoding and a large field-size limit; save as **Parquet** | 3.25 GB file, multi-line fields; Parquet loads in seconds |
 | Training unit | **Aligned chunks of at most 256 Franco characters**, built from lines, then sentences (§3.4) | Rows are documents (median 2,000 characters). Non-empty lines align in 88% of rows and sentences inside them 99% of the time; words do not |
-| Training data used | Only rows whose **non-empty** line counts match (88%) | Gives **6.94 million chunks / 990 million Franco characters** (measured, `chunk_report.json`), far more than the time allows; unaligned rows add risk, not value |
+| Training data used | Only rows whose **non-empty** line counts match (88%) | Gives **6.52 million chunks / 926 million Franco characters** (measured after the course-notes cleaning, `chunk_report.json`), far more than the time allows; unaligned rows add risk, not value |
 | Empty lines | **Ignored** when pairing lines for training; **copied from the Franco input** when joining predictions | Ignoring them raises usable rows from 69% to 88%; copying them is the cheaper of the two output policies |
 | Prediction and scoring | Predict chunk by chunk, join back into full rows; **score full rows** | The test set is scored per row |
-| Dev split | **3,000 rows** (about 6 million characters), plus **`dev_small` = 200 rows** taken from it | Millions of characters already give a stable CER; a bigger dev set would make decoding too slow |
+| Dev split | **3,000 rows chosen** (about 6 million characters), plus **`dev_small` = 200 rows** taken from it; **2,901 / 188 remain** after the course-notes cleaning drops rows whose Franco side is mostly Arabic script | Millions of characters already give a stable CER; a bigger dev set would make decoding too slow |
 | Tuning data | **200,000 chunks** (about 40 million characters) | Fast hyper-parameter search |
 | "Full" training | As many steps as the time budget allows, from the full chunk pool, up to 1 epoch | One epoch of about 990M characters will not finish before the deadline anyway |
 | Letter case | **Keep it** (do **not** lowercase) | Case marks names and English terms that are written differently in Arabic; with about 990M characters, the extra 26 symbols are no sparsity problem. Member 1 tests lowercasing as an ablation |
@@ -88,13 +88,14 @@ This file defines how the parts of the system connect and the rules every member
 | Rule | Agreement |
 | :--- | :--- |
 | Unit of splitting | **The original row (ID)**, done **before** chunking; all chunks of a row stay on the same side. Rows with identical cleaned Franco text stay on the same side |
-| Removed first | The 12 rows with empty text and the 14 exact duplicate pairs |
+| Removed first | Rows with empty text and exact duplicate pairs; since the course notes also rows whose Franco side is mostly Arabic script (§4 P7). Counts in `clean_report.json` |
 | Sizes | Dev = 3,000 rows · `dev_small` = 200 rows taken from dev · train = the rest |
 | Stratification | Dev is drawn from 4 length buckets: under 1,400 · 1,400–2,000 · 2,000–3,100 · over 3,100 Franco characters (the measured quartiles) |
 | Dev includes unaligned rows | **Yes.** Dev and test are chunked on the Franco side only, so every row can be scored |
 | Files | `data/splits/train_ids.txt`, `dev_ids.txt`, `dev_small_ids.txt`, one row ID per line |
 | Tuning subset | `data/splits/train_tune_chunk_ids.txt`, a fixed random 200,000 chunk IDs from train |
 | Freezing | Published by **Week 10, Day 3**. After that the splits **MUST NOT** change |
+| After a cleaning change | The `split` stage rebuilds the `rows_*.parquet` files **from the frozen ID files** and never chooses again; the ID files are never rewritten. IDs that the new cleaning drops (empty or duplicate rows) are skipped and counted in `split_report.json` |
 
 ### 3.3 Processed files (Parquet)
 | File | Columns, in this order |
@@ -124,6 +125,7 @@ This file defines how the parts of the system connect and the rules every member
 | Packing | Paired pieces are packed with the rule above; the Arabic side takes exactly the same pieces |
 | Long sentence pairs | A piece whose Franco side is over 256 characters is paired **clause by clause** if both sides have the same number of commas (`,` `،`); clauses still over 256 are dropped |
 | Too long | Pieces whose Franco side is over 256 characters and cannot be paired more finely are dropped |
+| Foreign words and numbers as words | A piece that, after rule P7, still holds an Arabic-script word in Franco or a Latin word in Arabic, or a Franco number (`4`, `2024`) whose Arabic side has no digit (written as words), is dropped; the rest of the row is kept (course notes 2, 3 and 6; config `chunking.drop_noisy`) |
 | Noise filter | Chunks with Arabic ÷ Franco length outside 0.6 – 1.2 are dropped |
 | Logging | The number of rows, chunks and characters kept and dropped is logged and reported |
 
@@ -143,7 +145,7 @@ This file defines how the parts of the system connect and the rules every member
 
 | Rule | Agreement |
 | :--- | :--- |
-| Input → output | One raw Franco string → one cleaned Franco string |
+| Input → output | One raw Franco string → one cleaned Franco string (`clean_franco`). The Arabic side of the data has its own function (`clean_egyptian`) |
 | Single source | Training, evaluation, test prediction and the demo **MUST** all call this function |
 | Deterministic and never fails | Same input → same output; empty or strange input returns a string, never an error |
 | Line breaks | **Kept** (the chunker needs them) |
@@ -154,7 +156,10 @@ This file defines how the parts of the system connect and the rules every member
 | P1 | Franco | Remove invisible characters (zero-width spaces, direction marks, the byte-order mark) |
 | P2 | Franco | Map the apostrophe variants `’` `‘` `` ` `` `´` to the straight `'` |
 | P3 | Both | Tabs, no-break spaces and other space characters become a normal space; Windows line breaks (CR LF), a lone CR and the Unicode line / paragraph separators become a normal line break; inside each line, collapse repeated spaces into one and trim the ends of the line |
-| P4 | Both | Nothing else changes: **no lowercasing, no digit removal, no letter squashing, no punctuation splitting, no emoji or URL removal, no diacritic removal, no alef / yaa normalization, no Unicode normalization** |
+| P4 | Both | Nothing else changes: **no lowercasing, no digit removal, no letter squashing, no punctuation splitting, no URL removal, no diacritic removal, no alef / yaa normalization, no Unicode normalization**. Franco digits are never changed (`3`, `2`, `7` are letters) |
+| P5 | Both | Remove emoji, with the joiners, variation selectors and skin tones that belong to them. Arrows and stars (`→` `★`) are text symbols and stay (course note 4) |
+| P6 | Arabic | Digits `0-9` and Persian digits become Arabic-Indic `٠-٩`: the test answers write numbers that way (course note 5). Model outputs go through the same function, `to_arabic_digits()`, before they are scored or submitted |
+| P7 | Both (data pipeline) | A foreign word copied unchanged between the two sides (an Arabic-script word in Franco, a Latin word in Arabic, e.g. `في` / `في`, `DNA` / `DNA`) is removed from **both** sides; sentence punctuation after it is kept. The copy must be at a similar position in the line. Needs both texts, so it runs in the `clean` stage (`noise.remove_copied_words`), not at prediction time (course notes 2 and 3). A row whose Franco side is **more than 20% Arabic-script words** is dropped whole: the Franco column holds Arabic text there (3.4% of rows; the share is two-humped, almost no rows sit between 20% and 80%) |
 
 > **Ablation (Member 1):** a lowercased version of P4 is tested on the tuning data with M1 and one neural model. If it lowers dev CER by more than 0.002, the team **MAY** switch through §11.
 
@@ -269,13 +274,13 @@ The predictor can load any model from this folder alone.
 | Rule | Agreement |
 | :--- | :--- |
 | Single source | CER, WER and exact match **MUST** come from `metrics.py` |
-| Text compared | Full rows, after rule P3 (spaces collapsed, line ends trimmed); **no** other normalization. Diacritics, digits and Latin letters count |
+| Text compared | Full rows, after rule P3 (spaces collapsed, line ends trimmed); **no** other normalization. Diacritics, digits and Latin letters count. Dev references already have Arabic-Indic digits (P6), and so must predictions |
 | CER | Total character edits ÷ total reference characters, over the whole set; spaces and line breaks count |
 | WER | Total word edits ÷ total reference words, over the whole set (words split on any whitespace) |
 | Exact match | Share of rows predicted exactly right (expect values near 0 for whole documents; still reported as required) |
 | Speed | Edit distance is computed with a fast library, because each dev row is about 2,000 characters |
 | Reporting | All three, as decimals with 4 places |
-| Official results | Only from the **full dev split** (3,000 rows). `dev_small` numbers are labelled as such |
+| Official results | Only from the **full dev split** (2,901 rows after cleaning, from the 3,000 frozen dev IDs). `dev_small` numbers are labelled as such |
 | Diagnostic CER (error analysis only) | Error analysis **MAY** also report CER after normalizing both sides (ى→ي, أإآ→ا, diacritics removed), to show how much error comes from spelling variants. It is never used to pick models or reported as the main score |
 
 ### 8.2 Run names
@@ -334,7 +339,7 @@ Saved to `experiments/results/<run_name>.json`:
 | Output | `submissions/<run_name>_test.csv`, UTF-8, **one record per test row**, with line breaks inside the quoted field exactly as in the input format |
 | Columns | `ID`, `Egyptian`, unless the TA announces another format |
 | Row order | Same as `test.csv` |
-| Checks before submitting | Same row count · same IDs in the same order · no empty predictions · same number of lines per row as the Franco input · the file reopens correctly as CSV with Arabic visible |
+| Checks before submitting | Same row count · same IDs in the same order · no empty predictions · same number of lines per row as the Franco input · no `0-9` digits in predictions (P6) · the file reopens correctly as CSV with Arabic visible |
 | Timing | `predict.py` is timed on the full dev split (about 6M characters) by the end of Week 11. If the test set would take more than **3 hours**, greedy decoding replaces beam search |
 | No retraining | Test day uses frozen checkpoints only |
 | Final model | The run with the lowest **full dev CER**, chosen by the team on the last day of Week 12 |
@@ -358,6 +363,7 @@ Saved to `experiments/results/<run_name>.json`:
 | 2026-12-08 | §4 P2/P3: no-break and other space characters become a space (132 in Franco, 444 in Arabic), and every line-break form becomes a normal line break (none in `dataset.csv`; protects `test.csv`). Tabs moved from P2 to P3 | Member 1 | *pending: M2, M3, M4* |
 | 2026-12-08 | §3.4: sentences also end after closing quotes / brackets; long sentences cut at commas before word boundaries; long training pairs paired clause by clause when comma counts match; join uses each chunk's separator. On 50k rows: Franco characters kept 73.9% → 79.2%, dev chunks ending mid-sentence 10.3% → 1.1%, length-ratio profile of the added chunks unchanged | Member 1 | *pending: M2, M3, M4* |
 | 2026-12-08 | §2: measured chunk pool 6.94M chunks / 990M Franco characters (was an estimate of 4.7M / 900M) | Member 1 | *pending: M2, M3, M4* |
+| 2026-12-09 | Course notes on preprocessing. §4: new rules P5 (emoji removed, both sides), P6 (Arabic-side digits → Arabic-Indic; 66.6% of targets used `0-9`; model outputs pass through `to_arabic_digits()`), P7 (copied foreign words removed from both sides: 7.16M word pairs in 189k rows; rows whose Franco is over 20% Arabic script dropped: 18,446 rows); P4 no longer says "no emoji removal". §3.4: training pieces still holding a foreign word (150,935) or a Franco number written as Arabic words (31,308) are dropped. §3.2: split ID files unchanged, rows files rebuilt from them; dev 3,000 → 2,901 rows, dev_small 200 → 188. §2: chunk pool 6.52M / 926M characters. §8.1 / §10: references and predictions use Arabic-Indic digits | Member 1 | *pending: M2, M3, M4* |
 
 ---
 

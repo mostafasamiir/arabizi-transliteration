@@ -51,6 +51,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from src.preprocessing.cleaner import RowFilter, clean_egyptian, clean_franco  # noqa: E402
 from src.preprocessing.reader import BATCH_SIZE, BadRow, Batch, read_batches  # noqa: E402
 from src.preprocessing import chunker, splitter  # noqa: E402
+from src.preprocessing.noise import MOSTLY_ARABIC, arabic_share, remove_copied_words  # noqa: E402
 
 # Numbers measured by notebooks/scan_scripts/eda_stats.py on the full
 # dataset.csv. If the conversion lost or changed even one character, the
@@ -482,6 +483,12 @@ class CleaningStats:
     franco_chars_removed: int = 0
     egyptian_chars_raw: int = 0
     egyptian_chars_removed: int = 0
+    # Rule P7 (noise.remove_copied_words): words copied unchanged between the
+    # two sides, removed from both; and rows that still hold a foreign word.
+    rows_with_copied_words: int = 0
+    copied_words_removed: int = 0
+    rows_franco_foreign_left: int = 0
+    rows_egyptian_foreign_left: int = 0
     seconds: float = 0.0
 
 
@@ -511,6 +518,15 @@ def clean_parquet(input_path: Path, output_path: Path) -> CleaningStats:
 
             franco_clean = [clean_franco(t) for t in franco]
             egyptian = [clean_egyptian(t) for t in egyptian_raw]
+            # Measured before copied words are removed, which lowers the share.
+            mostly_arabic = [arabic_share(t) > MOSTLY_ARABIC for t in franco_clean]
+            for k, (fr, eg) in enumerate(zip(franco_clean, egyptian)):
+                fr, eg, copies = remove_copied_words(fr, eg)
+                franco_clean[k], egyptian[k] = fr, eg
+                stats.rows_with_copied_words += copies.removed > 0
+                stats.copied_words_removed += copies.removed
+                stats.rows_franco_foreign_left += copies.franco_foreign_left > 0
+                stats.rows_egyptian_foreign_left += copies.egyptian_foreign_left > 0
 
             for raw, cleaned in zip(franco, franco_clean):
                 stats.franco_chars_raw += len(raw)
@@ -521,7 +537,7 @@ def clean_parquet(input_path: Path, output_path: Path) -> CleaningStats:
                 stats.egyptian_chars_removed += len(raw) - len(cleaned)
                 stats.egyptian_rows_changed += raw != cleaned
 
-            mask = row_filter.keep_mask(ids, franco_clean, egyptian)
+            mask = row_filter.keep_mask(ids, franco_clean, egyptian, mostly_arabic)
             table = pa.Table.from_pydict(
                 {
                     "ID": ids,
@@ -604,6 +620,11 @@ def run_clean(args: argparse.Namespace) -> int:
     print(
         f"Egyptian: {stats.egyptian_rows_changed:,} rows changed, "
         f"{stats.egyptian_chars_removed:,} characters removed"
+    )
+    print(
+        f"Copied foreign words removed: {stats.copied_words_removed:,} pairs in "
+        f"{stats.rows_with_copied_words:,} rows; rows still holding a foreign word: "
+        f"{stats.rows_franco_foreign_left:,} Franco, {stats.rows_egyptian_foreign_left:,} Arabic"
     )
     print(f"Report: {report_path}")
     if problems:
@@ -716,6 +737,74 @@ def split_rows(rows_path: Path, out_dir: Path, splits_dir: Path, cfg: dict) -> d
     }
 
 
+def split_from_ids(rows_path: Path, out_dir: Path, splits_dir: Path, cfg: dict) -> dict:
+    """
+    Rebuild the three rows_*.parquet files from the FROZEN ID files
+    (INTERFACES.md §3.2), without choosing anything again.
+
+    Used whenever the ID files exist, e.g. after a cleaning-rule change: the
+    texts are cleaned anew but every row stays on its side of the split. IDs
+    that the new cleaning dropped (empty or duplicate rows) are skipped and
+    counted under "missing_after_cleaning".
+    """
+    edges = cfg["split"]["length_buckets"]
+    members = {n: splitter.read_ids(splits_dir / f"{n}_ids.txt") for n in SPLIT_NAMES}
+    id_arrays = {n: pa.array(members[n], pa.int64()) for n in SPLIT_NAMES}
+    source = pq.ParquetFile(rows_path)
+    tmp = {n: out_dir / f"rows_{n}.parquet.tmp" for n in SPLIT_NAMES}
+    writers = {n: pq.ParquetWriter(tmp[n], ROWS_SCHEMA, compression=COMPRESSION) for n in SPLIT_NAMES}
+    lengths = {n: [] for n in SPLIT_NAMES}
+    unassigned = 0
+    try:
+        for i in range(source.num_row_groups):
+            group = source.read_row_group(i)
+            covered = None
+            for n in SPLIT_NAMES:
+                mask = pc.is_in(group["ID"], value_set=id_arrays[n])
+                part = group.filter(mask)
+                writers[n].write_table(part)
+                lengths[n].extend(pc.utf8_length(part["Franco_clean"]).to_pylist())
+                if n != "dev_small":
+                    covered = mask if covered is None else pc.or_(covered, mask)
+            unassigned += group.num_rows - pc.sum(covered).as_py()
+    finally:
+        for w in writers.values():
+            w.close()
+    for n in SPLIT_NAMES:
+        tmp[n].replace(out_dir / f"rows_{n}.parquet")
+
+    def describe(n: str) -> dict:
+        per_bucket = [0] * (len(edges) + 1)
+        for x in lengths[n]:
+            per_bucket[splitter.length_bucket(x, edges)] += 1
+        return {"rows": len(lengths[n]), "franco_chars": sum(lengths[n]),
+                "rows_per_bucket": per_bucket,
+                "missing_after_cleaning": len(members[n]) - len(lengths[n])}
+
+    return {"input": str(rows_path), "mode": "frozen ID files reused",
+            "seed": cfg["seed"], "bucket_edges": edges,
+            "splits": {n: describe(n) for n in SPLIT_NAMES},
+            "rows_in_no_split": unassigned}
+
+
+def verify_split_from_ids(report: dict, out_dir: Path, splits_dir: Path) -> List[str]:
+    """Checks for split_from_ids: every row in exactly one of train/dev, files follow the ID files."""
+    problems = []
+    if report["rows_in_no_split"]:
+        problems.append(f"{report['rows_in_no_split']} cleaned rows are in no split (new IDs?)")
+    ids = {n: splitter.read_ids(splits_dir / f"{n}_ids.txt") for n in SPLIT_NAMES}
+    if set(ids["train"]) & set(ids["dev"]):
+        problems.append("train and dev ID files overlap")
+    if not set(ids["dev_small"]) <= set(ids["dev"]):
+        problems.append("dev_small is not a subset of dev")
+    for n in SPLIT_NAMES:
+        file_ids = pq.read_table(out_dir / f"rows_{n}.parquet", columns=["ID"])["ID"].to_pylist()
+        wanted = set(file_ids)
+        if [i for i in ids[n] if i in wanted] != file_ids:
+            problems.append(f"rows_{n}.parquet does not follow the order of {n}_ids.txt")
+    return problems
+
+
 def verify_split(report: dict, rows_path: Path, out_dir: Path, splits_dir: Path) -> List[str]:
     """
     Checks: train and dev are disjoint and together cover every row exactly
@@ -765,14 +854,19 @@ def run_split(args: argparse.Namespace) -> int:
     out_dir = rows_path.parent
     splits_dir = Path(args.splits_dir)
     existing = [splits_dir / f"{n}_ids.txt" for n in SPLIT_NAMES if (splits_dir / f"{n}_ids.txt").exists()]
-    if existing and not args.force:
-        print(f"Splits already exist in {splits_dir} and are FROZEN (INTERFACES.md §3.2).")
-        print("Re-running would only reproduce them; pass --force to overwrite anyway.")
-        return 1
-
     started = time.time()
-    report = split_rows(rows_path, out_dir, splits_dir, cfg)
-    problems = verify_split(report, rows_path, out_dir, splits_dir)
+    if existing and not args.force:
+        if len(existing) != len(SPLIT_NAMES):
+            print(f"Only some ID files exist in {splits_dir}; fix that or pass --force.")
+            return 1
+        # Splits are FROZEN (INTERFACES.md §3.2): rebuild the rows files from
+        # the ID files instead of choosing again.
+        print(f"Reusing the frozen ID files in {splits_dir} (pass --force to choose anew).")
+        report = split_from_ids(rows_path, out_dir, splits_dir, cfg)
+        problems = verify_split_from_ids(report, out_dir, splits_dir)
+    else:
+        report = split_rows(rows_path, out_dir, splits_dir, cfg)
+        problems = verify_split(report, rows_path, out_dir, splits_dir)
     report["seconds"] = round(time.time() - started, 1)
     report["problems"] = problems
     report_path = out_dir / "split_report.json"
@@ -784,11 +878,14 @@ def run_split(args: argparse.Namespace) -> int:
         f"  ({report['seconds']} s)"
     )
     for n in SPLIT_NAMES:
-        print(f"  {n:<9} rows per length bucket: {s[n]['rows_per_bucket']}")
-    print(
-        f"dev lines also in train: {report['dev_lines_also_in_train_share']:.1%} "
-        f"(of {report['dev_distinct_lines']:,} distinct dev lines)"
-    )
+        missing = s[n].get("missing_after_cleaning")
+        extra = f"  ({missing} IDs dropped by cleaning)" if missing else ""
+        print(f"  {n:<9} rows per length bucket: {s[n]['rows_per_bucket']}{extra}")
+    if "dev_distinct_lines" in report:
+        print(
+            f"dev lines also in train: {report['dev_lines_also_in_train_share']:.1%} "
+            f"(of {report['dev_distinct_lines']:,} distinct dev lines)"
+        )
     print(f"Report: {report_path}")
     if problems:
         print("\nCHECKS FAILED:")
@@ -822,10 +919,11 @@ def chunk_rows(rows_path: Path, output_path: Path, cfg: dict, limit_rows: Option
     noise = tuple(cfg["chunking"]["noise_filter"])
     closers = cfg["chunking"].get("closers", True)
     comma_split = cfg["chunking"].get("comma_split", True)
+    drop_noisy = cfg["chunking"].get("drop_noisy", True)
     stats = {
         "input": str(rows_path), "output": str(output_path),
         "max_chars": max_chars, "noise_filter": list(noise),
-        "closers": closers, "comma_split": comma_split, "comma_pieces": 0,
+        "closers": closers, "comma_split": comma_split, "drop_noisy": drop_noisy, "comma_pieces": 0,
         "rows_in": 0, "rows_aligned": 0, "rows_dropped": 0,
         "chunks": 0, "franco_chars_in": 0, "franco_chars_kept": 0, "egyptian_chars_kept": 0,
         "line_pairs_by_sentence": 0, "line_pairs_whole": 0,
@@ -848,7 +946,7 @@ def chunk_rows(rows_path: Path, output_path: Path, cfg: dict, limit_rows: Option
                                       group["Egyptian"].to_pylist()):
                 stats["rows_in"] += 1
                 stats["franco_chars_in"] += len(fr)
-                r = chunker.align_row(fr, eg, max_chars, noise, closers, comma_split)
+                r = chunker.align_row(fr, eg, max_chars, noise, closers, comma_split, drop_noisy)
                 stats["comma_pieces"] += r.comma_pieces
                 stats["rows_dropped" if r.row_dropped else "rows_aligned"] += 1
                 stats["line_pairs_by_sentence"] += r.sentence_lines

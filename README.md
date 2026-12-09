@@ -54,14 +54,14 @@ The system reads **only the Franco text** and writes the matching **Egyptian Ara
 - Some targets are rewritten rather than transliterated (`NASA` → `وكالة ناسا`), which sets a lower limit on the CER any model can reach.
 
 **Development split strategy** (frozen on Week 10, Day 3):
-- **3,000 dev rows** (about 6 million characters) and a **200-row `dev_small`** for checks during training; seed 42. The rest is training data.
+- **3,000 dev rows** chosen (about 6 million characters) and a **200-row `dev_small`** for checks during training; seed 42. The rest is training data. After the course-notes cleaning **2,901 / 188** of them remain.
 - Drawn evenly from four row-length buckets.
 - The split is done by row **before** chunking, so no row's chunks appear in both train and dev (prevents leakage).
 - The split IDs are saved to `data/splits/`, so every member trains and evaluates on exactly the same data.
 
 **Handling the size:**
 - The CSV is read once, in pieces of 50,000 rows, and saved as Parquet. Every later step reads the Parquet files.
-- For training, rows are cut into **aligned chunks of at most 256 Franco characters**: first by non-empty line, then by sentence (long sentences by comma). That gives 6.94 million chunks. At prediction time the chunks are joined back, and scores are always computed on full rows.
+- For training, rows are cut into **aligned chunks of at most 256 Franco characters**: first by non-empty line, then by sentence (long sentences by comma). That gives 6.52 million chunks. At prediction time the chunks are joined back, and scores are always computed on full rows.
 - Training runs can resume from a checkpoint, because Kaggle sessions stop after 12 hours.
 
 ---

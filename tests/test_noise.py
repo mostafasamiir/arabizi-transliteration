@@ -1,0 +1,178 @@
+"""Tests for the course-notes noise rules: P5 emoji, P6 digits, P7 copied words, noisy pieces."""
+
+import sys
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from src.preprocessing.chunker import align_row
+from src.preprocessing.cleaner import clean_egyptian, remove_emoji, to_arabic_digits
+from src.preprocessing.noise import (
+    NOISE_FOREIGN,
+    NOISE_NUMBER_WORDS,
+    noise_reason,
+    remove_copied_words,
+)
+from src.preprocessing import splitter
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import preprocess  # noqa: E402
+
+# Arabic-Indic digits built from code points, so this file stays plain text.
+AR = {d: chr(0x0660 + d) for d in range(10)}
+SMILE = chr(0x1F60A)
+
+
+# --- P5 / P6 ---------------------------------------------------------------
+
+def test_remove_emoji_keeps_text_symbols():
+    assert remove_emoji("tamam " + SMILE + SMILE + " yalla") == "tamam  yalla"
+    flag = chr(0x1F1EA) + chr(0x1F1EC)
+    assert remove_emoji("masr " + flag) == "masr "
+    thumbs = chr(0x1F44D) + chr(0x1F3FC)            # skin tone goes too
+    assert remove_emoji(thumbs + "!") == "!"
+    heart = chr(0x2764) + chr(0xFE0F)                # dingbat + variation selector
+    assert remove_emoji("ba7bak " + heart) == "ba7bak "
+    arrow, star = chr(0x2192), chr(0x2605)
+    assert remove_emoji("a " + arrow + " b " + star) == "a " + arrow + " b " + star
+
+
+def test_arabic_digits_on_arabic_side_only():
+    assert to_arabic_digits("2024") == AR[2] + AR[0] + AR[2] + AR[4]
+    persian_12 = chr(0x06F1) + chr(0x06F2)
+    assert to_arabic_digits(persian_12) == AR[1] + AR[2]
+    assert clean_egyptian("سنة 1999 " + SMILE) == "سنة " + AR[1] + AR[9] + AR[9] + AR[9]
+
+
+# --- P7: copied words ------------------------------------------------------
+
+def test_copied_arabic_word_removed_from_both_sides():
+    fr, eg, s = remove_copied_words("ana ruht في el madrasa", "أنا روحت في المدرسة")
+    assert (fr, eg, s.removed) == ("ana ruht el madrasa", "أنا روحت المدرسة", 1)
+
+
+def test_copied_latin_word_removed_with_brackets_keeping_sentence_punctuation():
+    fr, eg, s = remove_copied_words("el marad (PDR). w kaman", "المرض (PDR). وكمان")
+    assert fr == "el marad. w kaman"
+    assert eg == "المرض. وكمان"
+    assert s.removed == 1 and s.egyptian_foreign_left == 0
+
+
+def test_copy_matching_ignores_digit_form_and_case():
+    eg = clean_egyptian("الميه H2O مهمة")             # becomes H + Arabic 2 + O
+    fr, eg2, s = remove_copied_words("el mayya h2o mohema", eg)
+    assert s.removed == 1
+    assert fr == "el mayya mohema" and eg2 == "الميه مهمة"
+
+
+def test_copy_too_far_away_is_not_matched():
+    # "x" at the start of Franco, "x" at the end of Arabic: not the same word.
+    fr_text = "x " + " ".join(["kalam"] * 10)
+    eg_text = " ".join(["كلام"] * 10) + " x"
+    fr, eg, s = remove_copied_words(fr_text, eg_text)
+    assert s.removed == 0 and s.egyptian_foreign_left == 1
+    assert (fr, eg) == (fr_text, eg_text)
+
+
+def test_broken_word_has_no_copy_and_lines_are_kept():
+    fr, eg, s = remove_copied_words("felدرس dah\n\nfي", "في الدرس ده\n\nفي")
+    assert fr.split("\n")[0] == "felدرس dah"
+    assert fr.count("\n") == 2 and eg.count("\n") == 2
+    assert s.franco_foreign_left == 2
+
+
+def test_rows_without_foreign_words_are_untouched():
+    fr, eg, s = remove_copied_words("ana gay", "أنا جاي")
+    assert (fr, eg, s.removed) == ("ana gay", "أنا جاي", 0)
+
+
+# --- noisy pieces in training alignment ------------------------------------
+
+def test_noise_reason():
+    assert noise_reason("ana gay", "أنا جاي") is None
+    assert noise_reason("felدرس dah", "في الدرس ده") == NOISE_FOREIGN
+    assert noise_reason("el DNA", "الـ دي إن إيه") is None
+    assert noise_reason("ana", "أنا OK") == NOISE_FOREIGN
+    assert noise_reason("ba2alhom 4 ayam", "بقالهم أربع أيام") == NOISE_NUMBER_WORDS
+    assert noise_reason("sana 2024.", "سنة " + AR[2] + AR[0] + AR[2] + AR[4] + ".") is None
+    # Digits inside a word are letters, not numbers.
+    assert noise_reason("3ayza 7aga", "عايزة حاجة") is None
+
+
+def test_align_row_drops_only_the_noisy_sentence():
+    fr = "ana gay. felدرس dah. enta fein?"
+    eg = "أنا جاي. في الدرس ده. أنت فين؟"
+    r = align_row(fr, eg, max_chars=12)
+    assert r.pairs == [("ana gay.", "أنا جاي."), ("enta fein?", "أنت فين؟")]
+    assert r.dropped == {NOISE_FOREIGN: 1}
+    # The noisy piece breaks the run: the two clean sentences are not packed
+    # together across it even when they would fit.
+    r = align_row(fr, eg, max_chars=40)
+    assert r.pairs == [("ana gay.", "أنا جاي."), ("enta fein?", "أنت فين؟")]
+    # Turned off, the piece is kept.
+    r = align_row(fr, eg, max_chars=12, noise_range=(0.0, 9.9), drop_noisy=False)
+    assert len(r.pairs) == 3
+
+
+# --- split stage reuses frozen IDs -----------------------------------------
+
+def test_split_reuses_frozen_ids(tmp_path):
+    rows = tmp_path / "rows_clean.parquet"
+    table = pa.Table.from_pydict(
+        {"ID": [1, 2, 4, 5], "Franco": ["a", "b", "d", "e"],
+         "Franco_clean": ["a", "b", "d", "e"], "Egyptian": ["ا", "ب", "د", "ه"]},
+        schema=preprocess.ROWS_SCHEMA,
+    )
+    pq.write_table(table, rows)
+    splits = tmp_path / "splits"
+    splits.mkdir()
+    # ID 3 was in train before; the new cleaning dropped it.
+    splitter.write_ids(splits / "train_ids.txt", [1, 3, 5])
+    splitter.write_ids(splits / "dev_ids.txt", [2, 4])
+    splitter.write_ids(splits / "dev_small_ids.txt", [4])
+    cfg = {"seed": 42, "split": {"length_buckets": [1400, 2000, 3100]}}
+
+    report = preprocess.split_from_ids(rows, tmp_path, splits, cfg)
+    assert preprocess.verify_split_from_ids(report, tmp_path, splits) == []
+    got = {n: pq.read_table(tmp_path / f"rows_{n}.parquet")["ID"].to_pylist()
+           for n in ("train", "dev", "dev_small")}
+    assert got == {"train": [1, 5], "dev": [2, 4], "dev_small": [4]}
+    assert report["splits"]["train"]["missing_after_cleaning"] == 1
+    # The ID files themselves are never rewritten.
+    assert splitter.read_ids(splits / "train_ids.txt") == [1, 3, 5]
+
+
+def test_align_row_drops_piece_without_letters():
+    # A sentence left as bare punctuation must not crash the length ratio.
+    r = align_row("... ana gay.", "... أنا جاي.", max_chars=12)
+    assert r.pairs == [("ana gay.", "أنا جاي.")]
+    assert sum(r.dropped.values()) == 1
+
+
+def test_row_filter_drops_rows_whose_franco_is_mostly_arabic():
+    from src.preprocessing.cleaner import DROP_MOSTLY_ARABIC, RowFilter
+    from src.preprocessing.noise import MOSTLY_ARABIC, arabic_share
+    texts = ["ana ruht في el madrasa", "علاج المدى عشان يقلل"]
+    flags = [arabic_share(x) > MOSTLY_ARABIC for x in texts]
+    assert flags == [False, True]
+    f = RowFilter()
+    assert f.keep_mask([1, 2], texts, ["أنا روحت في المدرسة", "علاج"], flags) == [True, False]
+    assert f.dropped[DROP_MOSTLY_ARABIC] == [2]
+
+
+def test_copy_removal_keeps_line_structure_when_line_counts_differ():
+    fr = "ana gay\n\nel DNA mohem\nkhalas"
+    eg = "أنا جاي\nالـ DNA مهم خلاص"
+    fr2, eg2, s = remove_copied_words(fr, eg)
+    assert s.removed == 1
+    assert fr2 == "ana gay\n\nel mohem\nkhalas"
+    assert eg2 == "أنا جاي\nالـ مهم خلاص"
+    assert "  " not in fr2 and "  " not in eg2
+
+
+def test_split_join_round_trip_after_copy_removal():
+    from src.preprocessing.chunker import join_row, split_row
+    fr, _, _ = remove_copied_words("ana في gay.\n\nDNA. tamam", "أنا في جاي. DNA. تمام")
+    plan = split_row(fr, max_chars=10)
+    assert join_row(plan, [c.text for c in plan.chunks]) == fr
