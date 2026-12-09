@@ -1,0 +1,237 @@
+"""
+M1: statistical baseline: word dictionary + character n-gram fallback.
+
+    raw Franco row
+        │ clean_franco()                        (the shared cleaning, §4)
+        ▼
+    line by line, word by word:
+        "eh?"  → split punctuation → core "eh", trailing "?"
+        core already in Arabic script        → copied
+        core in the dictionary ("eh" → "إيه") → dictionary spelling
+        core without letters ("2022", "18:32") → copied
+        otherwise                            → F1 char n-gram transliteration
+        punctuation  ? , ;  →  ؟ ، ؛
+        ▼
+    lines joined with "\\n" (empty lines kept in place)
+
+The dictionary is learned from training chunks whose Franco and Arabic sides
+have the SAME number of words (Arabic often joins words, so only those chunks
+can be paired word by word). For each Franco word (lowercased) the most
+frequent Arabic spelling is kept.
+
+Why no chunking: M1 works word by word, and lines are kept as they are, so it
+never needs the 256-character chunks the neural models use. Line breaks and
+empty lines come out exactly as in the input.
+
+Model contract (INTERFACES.md §7): predict(raw rows) → Arabic rows, save(folder),
+load(folder). M1 has no training step; fit() builds its lookup tables.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Dict, Iterable, List, Sequence, Tuple
+
+import yaml
+
+from src.features.char_ngrams import PUNCT_MAP, CharNgramMapper
+from src.preprocessing.cleaner import clean_franco
+
+# A token = leading punctuation + core + trailing punctuation. \w covers Latin
+# and Arabic letters and digits; the apostrophe is part of Arabizi words (3').
+_TOKEN = re.compile(r"^([^\w']*)(.*?)([^\w']*)$", re.S)
+_ARABIC_LETTER = re.compile(r"[؀-ۿ]")
+# What counts as a clean word on each side when learning the F1 table.
+_FRANCO_WORD = re.compile(r"^[a-z0-9']+$")
+_ARABIC_WORD = re.compile(r"^[ء-يً-ْ]+$")
+
+
+def split_token(token: str) -> Tuple[str, str, str]:
+    """
+    Split a token into (leading punctuation, core, trailing punctuation).
+
+    >>> split_token('"eh?"')
+    ('"', 'eh', '?"')
+    >>> split_token("3'ali,")
+    ('', "3'ali", ',')
+    >>> split_token("...")
+    ('...', '', '')
+    """
+    lead, core, trail = _TOKEN.match(token).groups()
+    if not core:  # only punctuation: keep it in one piece
+        return token, "", ""
+    return lead, core, trail
+
+
+def map_punct(text: str) -> str:
+    """Latin punctuation that changes form in Arabic script: ? , ; → ؟ ، ؛"""
+    return "".join(PUNCT_MAP.get(ch, ch) for ch in text)
+
+
+def count_word_pairs(chunks: Iterable[Tuple[str, str]]) -> Counter:
+    """
+    Count (franco core lowercased, arabic core) pairs from chunks whose two
+    sides have the same number of words.
+
+    >>> c = count_word_pairs([("ana 3ayza aroo7.", "أنا عايزة أروح."), ("w enta", "وأنت")])
+    >>> c[("3ayza", "عايزة")], c[("aroo7", "أروح")], len(c)
+    (1, 1, 3)
+    """
+    counts: Counter = Counter()
+    for fr, ar in chunks:
+        fw, aw = fr.split(), ar.split()
+        if len(fw) != len(aw):
+            continue
+        for f, a in zip(fw, aw):
+            f_core = split_token(f)[1].lower()
+            a_core = split_token(a)[1]
+            if f_core and a_core:
+                counts[(f_core, a_core)] += 1
+    return counts
+
+
+class NgramBaseline:
+    """
+    M1. Build with fit(), then predict(); save()/load() for the checkpoint.
+
+    Example
+    -------
+    >>> m = NgramBaseline({"dictionary": {"min_count": 1, "min_share": 0.3},
+    ...                    "char_ngrams": {"min_count": 1, "decoding": "viterbi"}})
+    >>> m.dictionary = {"enta": "أنت", "eh": "إيه"}
+    >>> m.predict(["Enta 3amel eh?\\n\\nNASA 2022 مصر"])[0].startswith("أنت ")
+    True
+    """
+
+    def __init__(self, config: dict):
+        self.config = config
+        self.dictionary: Dict[str, str] = {}
+        ng = config.get("char_ngrams", {})
+        self.mapper = CharNgramMapper(
+            max_n=ng.get("max_n", 4),
+            iterations=ng.get("iterations", 3),
+            min_count=ng.get("min_count", 3),
+        )
+        self.decoding = ng.get("decoding", "viterbi")
+        self.attach = set(config.get("output", {}).get("attach_prefixes", []))
+
+    # ------------------------------------------------------------------ fit
+
+    def fit(self, chunks: Iterable[Tuple[str, str]]) -> dict:
+        """
+        Build the dictionary and the F1 table from (Franco, Arabic) chunks.
+        Returns counts for the run report.
+        """
+        counts = count_word_pairs(chunks)
+        by_franco: Dict[str, Counter] = defaultdict(Counter)
+        for (f, a), n in counts.items():
+            by_franco[f][a] += n
+
+        d_cfg = self.config.get("dictionary", {})
+        min_count, min_share = d_cfg.get("min_count", 2), d_cfg.get("min_share", 0.3)
+        self.dictionary = {}
+        ngram_pairs: List[Tuple[str, str, int]] = []
+        for f, options in by_franco.items():
+            a, n = options.most_common(1)[0]
+            share = n / sum(options.values())
+            if n >= min_count and share >= min_share:
+                self.dictionary[f] = a
+            if (n >= 3 and share >= 0.5 and _FRANCO_WORD.match(f) and not f.isdigit()
+                    and _ARABIC_WORD.match(a)):
+                ngram_pairs.append((f, a, n))
+
+        ngram_pairs.sort(key=lambda x: -x[2])
+        n_pairs = self.config.get("char_ngrams", {}).get("train_pairs", 60000)
+        self.mapper.fit(ngram_pairs[:n_pairs])
+        return {
+            "word_pairs_counted": sum(counts.values()),
+            "distinct_franco_words": len(by_franco),
+            "dictionary_size": len(self.dictionary),
+            "ngram_training_pairs": min(n_pairs, len(ngram_pairs)),
+            "ngram_table_size": len(self.mapper.table),
+        }
+
+    # -------------------------------------------------------------- predict
+
+    def translate_word(self, token: str) -> str:
+        """One whitespace-separated Franco token → Arabic."""
+        lead, core, trail = split_token(token)
+        if not core:
+            return map_punct(lead)
+        if _ARABIC_LETTER.search(core):
+            out = core                                   # already Arabic script
+        elif core.lower() in self.dictionary:
+            out = self.dictionary[core.lower()]
+        elif not any(ch.isalpha() for ch in core):
+            out = core                                   # numbers, times, dates stay as they are
+        elif self.decoding == "greedy":
+            out = self.mapper.transliterate(core)
+        else:
+            out = self.mapper.transliterate_viterbi(core)
+        return map_punct(lead) + out + map_punct(trail)
+
+    def predict(self, rows: Sequence[str]) -> List[str]:
+        """
+        Raw Franco rows → Arabic rows (same length and order). Always returns
+        a string per row; line breaks and empty lines are kept in place.
+        """
+        cache: Dict[str, str] = {}
+        out_rows = []
+        for row in rows:
+            lines = []
+            for line in clean_franco(row).split("\n"):
+                words = []
+                for token in line.split(" ") if line else []:
+                    if token not in cache:
+                        cache[token] = self.translate_word(token)
+                    words.append(cache[token])
+                lines.append(self.join_words(words))
+            out_rows.append("\n".join(lines))
+        return out_rows
+
+    def join_words(self, words: List[str]) -> str:
+        """
+        Join translated words with spaces, attaching article / conjunction
+        prefixes (config output.attach_prefixes) to the next word.
+
+        >>> m = NgramBaseline({"output": {"attach_prefixes": ["ال", "و"]}})
+        >>> m.join_words(["و", "ال", "موضوع", "ده"])
+        'والموضوع ده'
+        >>> m.join_words(["كتاب", "ال"])        # nothing to attach to: kept
+        'كتاب ال'
+        """
+        out: List[str] = []
+        pending = ""
+        for w in words:
+            if w in self.attach:
+                pending += w
+                continue
+            out.append(pending + w)
+            pending = ""
+        if pending:
+            out.append(pending)
+        return " ".join(out)
+
+    # ---------------------------------------------------------- save / load
+
+    def save(self, folder: "str | Path") -> None:
+        """Checkpoint folder (§7.2): weights.json (lookup tables) + config.yaml."""
+        folder = Path(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        weights = {"dictionary": self.dictionary, "char_ngrams": self.mapper.to_dict()}
+        (folder / "weights.json").write_text(json.dumps(weights, ensure_ascii=False), encoding="utf-8")
+        (folder / "config.yaml").write_text(
+            yaml.safe_dump(self.config, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+    @classmethod
+    def load(cls, folder: "str | Path") -> "NgramBaseline":
+        folder = Path(folder)
+        config = yaml.safe_load((folder / "config.yaml").read_text(encoding="utf-8"))
+        model = cls(config)
+        weights = json.loads((folder / "weights.json").read_text(encoding="utf-8"))
+        model.dictionary = weights["dictionary"]
+        model.mapper = CharNgramMapper.from_dict(weights["char_ngrams"])
+        return model
