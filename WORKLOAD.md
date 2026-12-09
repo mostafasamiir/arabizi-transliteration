@@ -113,7 +113,7 @@ The full scan of `dataset.csv` (`INTERFACES.md` §1) shaped this plan:
 
 ---
 
-### Member 4: Transformer, Inference Pipeline, Error Analysis, Demo
+### Member 4 (Ali Osama): Transformer, Inference Pipeline, Error Analysis, Demo
 
 | File | Task |
 | :--- | :--- |
