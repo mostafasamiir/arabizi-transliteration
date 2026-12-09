@@ -90,7 +90,9 @@ def test_m1_predict_keeps_lines_and_returns_one_row_per_input():
 
 def test_m1_copies_arabic_and_numbers_and_attaches_prefixes():
     m = _model()
-    assert m.predict(["مصر 2022 18:32"])[0] == "مصر 2022 18:32"
+    # Numbers are copied through and written in Arabic-Indic digits (rule P6).
+    digits = "".join(chr(0x0660 + int(d)) for d in "2022")
+    assert m.predict(["مصر 2022 18:32"])[0] == f"مصر {digits} {chr(0x0661)}{chr(0x0668)}:{chr(0x0663)}{chr(0x0662)}"
     assert m.predict(["el kalam"])[0] == "الكلام"
 
 
