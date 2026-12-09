@@ -48,6 +48,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from src.preprocessing.noise import noise_reason
+
 MAX_CHARS = 256
 NOISE_RANGE = (0.6, 1.2)
 
@@ -314,6 +316,7 @@ def join_row(plan: RowPlan, outputs: Sequence[str]) -> str:
 DROP_LINE_COUNT = "line counts differ"
 DROP_TOO_LONG = "piece over max_chars"
 DROP_NOISE = "length ratio outside noise range"
+DROP_EMPTY_PIECE = "piece without letters on one side"
 
 
 @dataclass
@@ -368,6 +371,7 @@ def align_row(
     noise_range: Tuple[float, float] = NOISE_RANGE,
     closers: bool = True,
     comma_split: bool = True,
+    drop_noisy: bool = True,
 ) -> AlignResult:
     """
     Build aligned training chunks for one row.
@@ -379,6 +383,12 @@ def align_row(
     commas (comma_split), otherwise dropped → pack by Franco length (Arabic
     takes the same pieces) → drop chunks whose Arabic ÷ Franco length is
     outside noise_range.
+
+    With drop_noisy, a piece that still holds a foreign word (Arabic script in
+    Franco, Latin letters in Arabic) or a Franco number written as Arabic
+    words is dropped too (noise.noise_reason, course notes 2, 3 and 6). Run
+    noise.remove_copied_words on the row first, so copied words are removed
+    instead of costing their whole sentence.
 
     Examples
     --------
@@ -413,9 +423,25 @@ def align_row(
         # Runs of consecutive kept pieces. A dropped piece breaks the run, so
         # a chunk never joins text that was not adjacent in the row.
         runs: List[List[Tuple[str, str]]] = [[]]
+
+        def keep(f: str, e: str) -> None:
+            # A piece can be left with no letters on one side once rule P7
+            # removed its copied words (a sentence that was only "في."): it
+            # carries nothing to learn.
+            if not any(ch.isalnum() for ch in f) or not any(ch.isalnum() for ch in e):
+                result._drop(DROP_EMPTY_PIECE, len(f))
+                runs.append([])
+                return
+            reason = noise_reason(f, e) if drop_noisy else None
+            if reason:
+                result._drop(reason, len(f))
+                runs.append([])
+            else:
+                runs[-1].append((f, e))
+
         for fr, eg in pieces:
             if len(fr) <= max_chars:
-                runs[-1].append((fr, eg))
+                keep(fr, eg)
                 continue
             fr_cl = split_clauses(fr) if comma_split else [fr]
             eg_cl = split_clauses(eg) if comma_split else [eg]
@@ -423,7 +449,7 @@ def align_row(
                 result.comma_pieces += 1
                 for f, e in zip(fr_cl, eg_cl):
                     if len(f) <= max_chars:
-                        runs[-1].append((f, e))
+                        keep(f, e)
                     else:
                         result._drop(DROP_TOO_LONG, len(f))
                         runs.append([])

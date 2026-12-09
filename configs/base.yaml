@@ -39,3 +39,4 @@ chunking:
   # Long sentences are cut at commas first; in training, long sentence pairs
   # with the same number of commas are paired clause by clause.
   comma_split: true
+  drop_noisy: true      # drop sentence pairs with a foreign word or a number written as words (course notes 2, 3, 6)

@@ -134,9 +134,10 @@ from src.preprocessing.normalizer import lowercase, normalize_spaces  # noqa: E4
 
 
 def test_clean_franco_keeps_case_digits_punctuation_and_repeats():
-    # P4: nothing but invisible characters, tabs, apostrophes and spaces change.
+    # P4: case, digits, punctuation, URLs and repeats survive; only the
+    # emoji go (P5).
     text = "ENTA 3amel eh?? Gedaaan 7elw!! 2/3 https://x.com/A?b=1 😂😂 ههههه"
-    assert clean_franco(text) == text
+    assert clean_franco(text) == "ENTA 3amel eh?? Gedaaan 7elw!! 2/3 https://x.com/A?b=1 ههههه"
 
 
 def test_clean_franco_rules_p1_p2_p3():
@@ -144,9 +145,11 @@ def test_clean_franco_rules_p1_p2_p3():
     assert clean_franco(raw) == "Ana 3ayza aroo7 el gam3a '"
     # Every apostrophe variant becomes a straight one (3' = غ in Arabizi).
     assert clean_franco("3’ 3‘ 3` 3´") == "3' 3' 3' 3'"
-    # The zero-width joiner inside an emoji sequence is kept.
+    # An emoji sequence goes as a whole, joiners included (P5).
     family = "\U0001F468\u200d\U0001F469\u200d\U0001F467"
-    assert clean_franco(family) == family
+    assert clean_franco("yalla " + family + " bina") == "yalla bina"
+    # A zero-width joiner outside emoji (letter shaping) is kept.
+    assert clean_franco("a\u200db") == "a\u200db"
 
 
 def test_clean_franco_keeps_line_breaks_and_empty_lines():
@@ -170,11 +173,15 @@ def test_clean_franco_never_fails_and_is_idempotent():
     assert clean_franco(once) == once
 
 
-def test_clean_egyptian_whitespace_only():
-    # Diacritics (tanween), alef/yaa forms, Latin words, digits and invisible
-    # marks are kept exactly; only whitespace changes.
-    raw = "  جداً   على\tفي إيه NASA 2020\u200f\u00a0\n  آه  "
-    assert clean_egyptian(raw) == "جداً على في إيه NASA 2020\u200f\nآه"
+def test_clean_egyptian_rules():
+    # Diacritics (tanween), alef/yaa forms, Latin words and invisible marks
+    # are kept exactly; whitespace is cleaned (P3), digits become Arabic-Indic
+    # (P6) and emoji go (P5).
+    raw = "  جداً   على\tفي إيه NASA 2020\u200f\u00a0\n  آه \U0001F60A "
+    assert clean_egyptian(raw) == "جداً على في إيه NASA \u0662\u0660\u0662\u0660\u200f\nآه"
+    # Persian digits too; Franco digits are never changed (3, 7 are letters).
+    assert clean_egyptian("\u06f1\u06f2") == "\u0661\u0662"
+    assert clean_franco("3ayza 7aga 2024") == "3ayza 7aga 2024"
     assert clean_egyptian(None) == ""
 
 
@@ -189,7 +196,7 @@ def test_row_filter_drops_empty_and_duplicates_across_batches():
     # Second batch: an exact copy of row 1 is a duplicate; same Franco with a
     # different Arabic text is real data and is kept.
     assert f.keep_mask([4, 5], ["ana", "ana"], ["أنا", "انا"]) == [False, True]
-    assert f.dropped == {"empty text": [2, 3], "duplicate pair": [4]}
+    assert f.dropped == {"Franco mostly Arabic script": [], "empty text": [2, 3], "duplicate pair": [4]}
     assert f.n_dropped == 3
 
 
