@@ -46,3 +46,7 @@ Thumbs.db
 # ---- Secrets ----
 .env
 kaggle.json
+
+
+CLAUDE.md 
+kaggle_upload/
