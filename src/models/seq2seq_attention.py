@@ -3,7 +3,8 @@
 Owner: Member 3. Features: **F3** (trainable character embeddings, Member 2's
 ``CharEmbedding``) and **F4** (``src/features/word_features.py``: for every
 character, the ID, length, digit/vowel pattern, clitic flags and position
-of its word).
+of its word). Optional **F5** (``model.char2word: true``,
+``src/features/char2word.py``): a char-CNN word vector for every character.
 
 Architecture (Luong et al. 2015, "general" attention)::
 
@@ -38,6 +39,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
 
+from src.features.char2word import Char2WordEncoder
 from src.features.char_embeddings import CharEmbedding
 from src.features.vocab import CharVocab
 from src.features.word_features import (NUM_DENSE, NUM_LENGTH_IDS, WORD_PAD, WordVocab,
@@ -86,6 +88,13 @@ class Seq2SeqAttention(nn.Module):
             self.word_embedding = nn.Embedding(len(self.word_vocab), w_dim, padding_idx=WORD_PAD)
             self.length_embedding = nn.Embedding(NUM_LENGTH_IDS, l_dim, padding_idx=0)
             enc_in += w_dim + l_dim + NUM_DENSE
+        self.use_char2word = bool(cfg.get("char2word", False))
+        if self.use_char2word:                                         # F5 (stretch goal)
+            self.char2word = Char2WordEncoder(len(franco_vocab), char_dim=int(cfg.get("char2word_char_dim", 32)),
+                                              filters=int(cfg.get("char2word_filters", 64)),
+                                              output_dim=int(cfg.get("char2word_dim", 64)),
+                                              pad_id=franco_vocab.pad_id)
+            enc_in += self.char2word.output_dim
         self.input_dropout = nn.Dropout(dropout)
         self.encoder = nn.LSTM(enc_in, hidden, num_layers=layers, batch_first=True, bidirectional=True,
                                dropout=dropout if layers > 1 else 0.0)
@@ -125,6 +134,8 @@ class Seq2SeqAttention(nn.Module):
             word_ids, length_ids, dense = (t.to(src.device) for t in (word_ids, length_ids, dense))
             x = torch.cat([x, self.word_embedding(word_ids), self.length_embedding(length_ids),
                            dense.to(x.dtype)], dim=-1)
+        if self.use_char2word:
+            x = torch.cat([x, self.char2word(src, texts).to(x.dtype)], dim=-1)
         x = self.input_dropout(x)
         packed = pack_padded_sequence(x, src_len.detach().cpu(), batch_first=True, enforce_sorted=False)
         out, (h_n, _c_n) = self.encoder(packed)

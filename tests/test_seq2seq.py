@@ -200,3 +200,18 @@ def test_train_script_and_evaluate_route_for_m3(data_dir, tmp_path):
     assert info["step"] == 6 and info["sessions"] == 2
     preds = _predict("M3", run_dir, {}, ["ana bet", "w da"], 8)
     assert len(preds) == 2 and all(isinstance(p, str) for p in preds)
+
+
+def test_m3_with_f5_char2word_trains_and_roundtrips(data_dir, tmp_path):
+    franco, arabic, words = vocabs(data_dir)
+    config = {"model": {**M3_MODEL, "char2word": True, "char2word_dim": 8, "char2word_filters": 8}}
+    model = Seq2SeqAttention(franco, arabic, config, word_vocab=words)
+    ds = ChunkDataset(data_dir, "train", franco, arabic, ctc=False)
+    batch = collate_chunks([ds[i] for i in range(4)], franco, arabic, ctc=False)
+    loss = model.training_step(batch)
+    loss.backward()
+    assert model.char2word.project.weight.grad is not None
+    model.save(tmp_path / "f5")
+    restored = Seq2SeqAttention.load(tmp_path / "f5")
+    assert restored.use_char2word
+    assert restored.predict(["ana bet"], decode="greedy") == model.predict(["ana bet"], decode="greedy")

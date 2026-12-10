@@ -18,6 +18,7 @@ model:
   name: seq2seq_attention
   feature: embedding          # F3 trainable character embeddings
   word_features: true         # F4 word id / length / digit-vowel pattern / clitics / position
+  char2word: false            # F5 char-CNN word vectors (see seq2seq_attention_f5.yaml)
   embedding_dim: 128
   word_embedding_dim: 64
   length_embedding_dim: 8

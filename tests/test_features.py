@@ -95,3 +95,38 @@ def test_batch_features_pad_to_source_width():
     assert word_ids[1, :3].tolist() == [3, 3, 3] and word_ids[1, 4:7].tolist() == [WORD_UNK] * 3
     with pytest.raises(ValueError, match="does not fit"):
         batch_word_features(["toolong"], v, width=3)
+
+
+# ---------------------------------------------------------------------------
+# F5 char-to-word encoder
+# ---------------------------------------------------------------------------
+
+def test_char2word_word_map_and_vectors_shared_inside_a_word():
+    torch = pytest.importorskip("torch")
+    from src.features.char2word import Char2WordEncoder, word_index_map
+
+    starts, lengths, positions = word_index_map(["ana  7aga", "w"], 10, max_word_len=3)
+    assert starts.tolist() == [[0, 0], [0, 5], [1, 0]] and lengths.tolist() == [3, 3, 1]   # 7aga cut to 3
+    assert positions[0].tolist() == [1, 1, 1, 0, 0, 2, 2, 2, 2, 0] and positions[1, 1:].sum() == 0
+    torch.manual_seed(0)
+    enc = Char2WordEncoder(20, char_dim=4, filters=5, output_dim=6)
+    src = torch.tensor([[5, 6, 5, 3, 3, 7, 5, 8, 5, 0], [9, 0, 0, 0, 0, 0, 0, 0, 0, 0]])
+    out = enc(src, ["ana  7aga", "w"])
+    assert out.shape == (2, 10, 6)
+    assert torch.equal(out[0, 0], out[0, 2]) and torch.equal(out[0, 5], out[0, 8])   # one vector per word
+    assert out[0, 3].abs().sum() == 0 and out[1, 1:].abs().sum() == 0                # spaces / padding
+    assert not torch.equal(out[0, 0], out[0, 5])
+    out.sum().backward()
+    assert enc.embedding.weight.grad is not None and enc.convs[0].weight.grad is not None
+
+
+def test_char2word_ignores_padding_and_handles_no_words():
+    torch = pytest.importorskip("torch")
+    from src.features.char2word import Char2WordEncoder
+
+    torch.manual_seed(0)
+    enc = Char2WordEncoder(20, char_dim=4, filters=5, output_dim=6).eval()
+    short = enc(torch.tensor([[5, 6, 0, 0]]), ["ab"])[0, 0]
+    in_longer_batch = enc(torch.tensor([[5, 6, 0, 0, 0, 0], [5, 6, 7, 8, 9, 10]]), ["ab", "abcdef"])[0, 0]
+    assert torch.allclose(short, in_longer_batch, atol=1e-6)        # padding never changes a word's vector
+    assert enc(torch.tensor([[3, 3]]), ["  "]).abs().sum() == 0
