@@ -67,8 +67,13 @@ def _read_dev(data_dir: Path, split: str) -> tuple[list[int], list[str], list[st
     if not ids_path.is_file():
         raise FileNotFoundError(f"frozen {split} IDs not found: {ids_path}")
     frozen = [int(x) for x in ids_path.read_text(encoding="utf-8").splitlines() if x.strip()]
-    if ids != frozen:
-        raise ValueError(f"{path} row IDs/order differ from frozen {split}_ids.txt")
+    # The frozen file lists the IDs picked before cleaning; the clean stage may
+    # drop some of them (v2: 99 of 3,000 dev, 12 of 200 dev_small). The rows
+    # must be exactly the surviving frozen IDs, in frozen order, nothing extra.
+    present = set(ids)
+    if len(present) != len(ids) or [i for i in frozen if i in present] != ids:
+        raise ValueError(f"{path} row IDs/order differ from frozen {split}_ids.txt "
+                         "(rows must be the frozen IDs that survived cleaning, in frozen order)")
     return ids, franco, references
 
 

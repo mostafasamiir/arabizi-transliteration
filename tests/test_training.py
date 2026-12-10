@@ -275,3 +275,22 @@ def test_train_script_new_run_resume_and_resume_from(data_dir, tmp_path, capsys)
 
     with pytest.raises(ValueError, match="run name"):
         main(["--config", str(config_path), "--train-data", "tune", "--run-name", "Bad Name"])
+
+
+# ---------------------------------------------------------------------------
+# scripts/evaluate.py dev reader (rows dropped by cleaning)
+# ---------------------------------------------------------------------------
+
+def test_evaluate_reader_accepts_frozen_ids_dropped_by_cleaning(data_dir):
+    from scripts.evaluate import _read_dev
+
+    ids_file = data_dir / "splits" / "dev_small_ids.txt"
+    ids_file.write_text("101\n999\n102\n103\n", encoding="utf-8")     # 999 was dropped by cleaning
+    ids, franco, refs = _read_dev(data_dir, "dev_small")
+    assert ids == [101, 102, 103] and len(franco) == len(refs) == 3
+    ids_file.write_text("102\n101\n103\n", encoding="utf-8")          # order differs -> refuse
+    with pytest.raises(ValueError, match="differ from frozen"):
+        _read_dev(data_dir, "dev_small")
+    ids_file.write_text("101\n102\n", encoding="utf-8")               # 103 is not frozen -> refuse
+    with pytest.raises(ValueError, match="differ from frozen"):
+        _read_dev(data_dir, "dev_small")
