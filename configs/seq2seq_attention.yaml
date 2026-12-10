@@ -1,0 +1,53 @@
+# M3: character encoder-decoder LSTM with attention, F3 + F4 (INTERFACES.md §7.1).
+# Owner: Member 3. Builds on configs/base.yaml (scripts/train.py merges it in).
+# For a new experiment copy this file; do not edit it for one run.
+seed: 42
+data_dir: data
+output_dir: checkpoints
+paths:
+  chunks_train: processed/chunks_train.parquet
+  train_ids: splits/train_ids.txt
+  train_tune_chunk_ids: splits/train_tune_chunk_ids.txt
+  rows_dev: processed/rows_dev.parquet
+  rows_dev_small: processed/rows_dev_small.parquet
+  vocab_franco: processed/vocab_franco.json
+  vocab_arabic: processed/vocab_arabic.json
+  vocab_words: processed/vocab_words.json   # F4; built from train chunks by train.py if missing
+
+model:
+  name: seq2seq_attention
+  feature: embedding          # F3 trainable character embeddings
+  word_features: true         # F4 word id / length / digit-vowel pattern / clitics / position
+  embedding_dim: 128
+  word_embedding_dim: 64
+  length_embedding_dim: 8
+  hidden_size: 256            # encoder, per direction
+  num_layers: 2               # encoder BiLSTM layers
+  decoder_hidden_size: 512
+  decoder_layers: 1
+  target_embedding_dim: 128
+  dropout: 0.2
+  label_smoothing: 0.0
+
+training:
+  batch_size: 64
+  learning_rate: 0.001
+  optimizer: adam
+  gradient_clip_norm: 1.0
+  max_steps: 120000           # revisit once the Kaggle GPU steps/s is known
+  warmup_steps: 1000
+  checkpoint_every: 1000
+  eval_every: 5000
+  early_stopping_patience: 4
+  num_workers: 2
+  seed: 42
+
+vocabulary:
+  min_freq: 50
+  word_min_freq: 50
+
+evaluation:
+  batch_size: 64
+  decode: beam                # final results; training-time dev_small eval is always greedy
+  beam_size: 5
+  length_penalty: 0.6

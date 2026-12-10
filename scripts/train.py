@@ -52,6 +52,7 @@ RUN_RE = re.compile(r"^[a-z0-9]+_[a-z0-9]+_\d{4}-\d{2}-\d{2}_[a-z0-9-]+$")
 # M4 (Member 4) registers its transformer here when it exists.
 MODEL_REGISTRY: dict[str, tuple[str, str, bool]] = {
     "bilstm_ctc": ("src.models.bilstm_ctc", "BiLSTMCTC", True),
+    "seq2seq_attention": ("src.models.seq2seq_attention", "Seq2SeqAttention", False),
 }
 
 # Options that may change when a run is resumed (they only decide how long it runs).
@@ -88,6 +89,35 @@ def model_entry(config: dict) -> tuple[type, bool]:
         raise ValueError(f"config model.name {name!r} is not trainable; known: {sorted(MODEL_REGISTRY)}")
     module, cls_name, ctc = MODEL_REGISTRY[name]
     return getattr(importlib.import_module(module), cls_name), ctc
+
+
+def load_word_vocab(args, config: dict, data_dir: Path, run_dir: Path, last_dir: Path | None):
+    """F4 word vocabulary: from the resumed run, --vocab-dir, the dataset, or built from train chunks.
+
+    Building streams all train chunks once (a few minutes) and saves the
+    result as ``<run_dir>/vocab_words.json``; pass that folder as
+    ``--vocab-dir`` to later runs to skip the rebuild.
+    """
+    from src.features.word_features import WordVocab
+
+    if last_dir is not None:
+        return WordVocab.load(last_dir / "vocab_words.json")
+    candidates = []
+    if args.vocab_dir is not None:
+        candidates.append(resolve(args.vocab_dir) / "vocab_words.json")
+    candidates.append(data_dir / (config.get("paths") or {}).get("vocab_words", "processed/vocab_words.json"))
+    for path in candidates:
+        if path.is_file():
+            print(f"[word vocab] loading {path}", flush=True)
+            return WordVocab.load(path)
+    min_freq = int((config.get("vocabulary") or {}).get("word_min_freq", 50))
+    print(f"[word vocab] not found ({', '.join(str(c) for c in candidates)}); building from train chunks "
+          f"(min_freq {min_freq}) ...", flush=True)
+    vocab = WordVocab.from_train_chunks(data_dir, min_freq=min_freq)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    vocab.save(run_dir / "vocab_words.json")
+    print(f"[word vocab] {len(vocab):,} words kept; saved to {run_dir / 'vocab_words.json'}", flush=True)
+    return vocab
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -201,7 +231,10 @@ def main(argv: list[str] | None = None) -> int:
     arabic_vocab = CharVocab.load(arabic_path)
 
     model_cls, ctc = model_entry(config)
-    model = model_cls(franco_vocab, arabic_vocab, config)
+    extra = {}
+    if (config.get("model") or {}).get("word_features"):
+        extra["word_vocab"] = load_word_vocab(args, config, data_dir, run_dir, last_dir if resuming else None)
+    model = model_cls(franco_vocab, arabic_vocab, config, **extra)
     split = "train_tune" if train_data == "tune" else "train"
     print(f"[data] indexing {split} chunks under {data_dir} ...", flush=True)
     dataset = ChunkDataset(data_dir, split, franco_vocab, arabic_vocab, ctc=ctc)

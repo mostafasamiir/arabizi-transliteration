@@ -33,7 +33,7 @@ Folder layout written for a run (``run_dir = checkpoints/<run_name>``)::
         ├── trainer_state.pt              ← model + optimizer + scaler + scheduler +
         │                                    tracker + step + epoch + batch position + RNG
         ├── config.yaml                   ← exact config of the run
-        └── vocab_franco.json, vocab_arabic.json
+        └── vocab_franco.json, vocab_arabic.json (+ vocab_words.json for F4)
 
 Data position and determinism
 -----------------------------
@@ -326,10 +326,11 @@ class Trainer:
         torch.save(self._trainer_state(), tmp / STATE_FILE)
         (tmp / "config.yaml").write_text(yaml.safe_dump(self.config, sort_keys=True, allow_unicode=True),
                                          encoding="utf-8")
-        for side in ("franco", "arabic"):
-            vocab = getattr(self.model, f"{side}_vocab", None)
+        for attr, name in (("franco_vocab", "vocab_franco.json"), ("arabic_vocab", "vocab_arabic.json"),
+                           ("word_vocab", "vocab_words.json")):           # word vocab: M3 with F4
+            vocab = getattr(self.model, attr, None)
             if vocab is not None:
-                vocab.save(tmp / f"vocab_{side}.json")
+                vocab.save(tmp / name)
         if old.exists():
             shutil.rmtree(old)
         if self.last_dir.exists():

@@ -82,6 +82,11 @@ def _predict(model_name: str, checkpoint: Path, config: dict, rows: list[str], b
         from src.models.bilstm_ctc import BiLSTMCTC
         model = BiLSTMCTC.load(checkpoint, map_location="cuda" if _cuda_available() else "cpu")
         return model.predict(rows, batch_size=batch_size)
+    if model_name.lower() == "m3":
+        # Decoding follows the checkpoint's evaluation settings (beam 5, length penalty 0.6).
+        from src.models.seq2seq_attention import Seq2SeqAttention
+        model = Seq2SeqAttention.load(checkpoint, map_location="cuda" if _cuda_available() else "cpu")
+        return model.predict(rows, batch_size=batch_size)
     try:
         from src.inference.predictor import Predictor
     except ImportError as exc:
