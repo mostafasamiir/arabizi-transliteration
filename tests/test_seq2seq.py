@@ -17,7 +17,6 @@ from src.inference.decoding import beam_search, greedy_decode, length_penalty, m
 from src.models.seq2seq_attention import Seq2SeqAttention
 from src.training.dataset import ChunkDataset, collate_chunks
 from src.training.trainer import Trainer, TrainerSettings, set_seed
-from tests.test_training import make_dataset
 
 PAD, SOS, EOS = 0, 1, 2
 
@@ -99,11 +98,6 @@ M3_MODEL = {"name": "seq2seq_attention", "feature": "embedding", "word_features"
             "embedding_dim": 16, "word_embedding_dim": 8, "length_embedding_dim": 4, "hidden_size": 24,
             "num_layers": 1, "decoder_hidden_size": 32, "decoder_layers": 1, "target_embedding_dim": 16,
             "dropout": 0.1}
-
-
-@pytest.fixture()
-def data_dir(tmp_path):
-    return make_dataset(tmp_path / "data")
 
 
 def vocabs(data_dir):
