@@ -250,3 +250,30 @@ def test_evaluate_reader_accepts_frozen_ids_dropped_by_cleaning(data_dir):
     ids_file.write_text("101\n102\n", encoding="utf-8")               # 103 is not frozen -> refuse
     with pytest.raises(ValueError, match="differ from frozen"):
         _read_dev(data_dir, "dev_small")
+
+
+def test_resume_loads_state_on_cpu_and_restores_rng_from_any_tensor(data_dir, tmp_path, monkeypatch):
+    # Regression (Kaggle GPU): loading with map_location=cuda moved the RNG ByteTensor to the GPU and
+    # torch.set_rng_state raised "RNG state must be a torch.ByteTensor".
+    import src.training.trainer as tr
+
+    t = build(data_dir, tmp_path / "rng", max_steps=2)
+    t.train()
+    seen = {}
+    original = tr._torch_load
+
+    def spy(path, map_location):
+        seen["map_location"] = map_location
+        return original(path, map_location)
+
+    monkeypatch.setattr(tr, "_torch_load", spy)
+    again = build(data_dir, tmp_path / "rng", max_steps=4)
+    again.resume(tmp_path / "rng" / "last")
+    assert seen["map_location"] == "cpu"
+
+    state = tr._rng_state()
+    expected = torch.rand(3)
+    tr._set_rng_state(state)
+    state["torch"] = state["torch"].to(torch.int64)       # not a ByteTensor any more
+    tr._set_rng_state(state)                                # the old code raised TypeError here
+    assert torch.equal(torch.rand(3), expected)

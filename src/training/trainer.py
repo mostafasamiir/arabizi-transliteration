@@ -198,13 +198,14 @@ def _rng_state() -> dict:
 
 def _set_rng_state(state: dict) -> None:
     random.setstate(state["python"])
-    torch.set_rng_state(state["torch"])
+    # RNG states must be CPU ByteTensors, even when the model runs on a GPU.
+    torch.set_rng_state(state["torch"].cpu().to(torch.uint8))
     if "numpy" in state:
         import numpy as np
         np.random.set_state(state["numpy"])
     if "cuda" in state and torch.cuda.is_available():
         try:
-            torch.cuda.set_rng_state_all(state["cuda"])
+            torch.cuda.set_rng_state_all([s.cpu().to(torch.uint8) for s in state["cuda"]])
         except RuntimeError:  # different GPU count than the saved run
             pass
 
@@ -353,7 +354,9 @@ class Trainer:
 
     def resume(self, last_dir: str | Path) -> None:
         """Restore everything saved by :meth:`save_last`."""
-        state = _torch_load(Path(last_dir) / STATE_FILE, map_location=self.device)
+        # Load on the CPU: load_state_dict() then copies weights and optimizer state
+        # to the model's device, while the RNG states stay CPU tensors as PyTorch requires.
+        state = _torch_load(Path(last_dir) / STATE_FILE, map_location="cpu")
         if state.get("format") != 1:
             raise ValueError(f"unknown trainer_state format in {last_dir}")
         if state["batch_size"] != self.settings.batch_size or state["seed"] != self.settings.seed:
