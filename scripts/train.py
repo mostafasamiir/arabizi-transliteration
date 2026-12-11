@@ -53,6 +53,7 @@ RUN_RE = re.compile(r"^[a-z0-9]+_[a-z0-9]+_\d{4}-\d{2}-\d{2}_[a-z0-9-]+$")
 MODEL_REGISTRY: dict[str, tuple[str, str, bool]] = {
     "bilstm_ctc": ("src.models.bilstm_ctc", "BiLSTMCTC", True),
     "seq2seq_attention": ("src.models.seq2seq_attention", "Seq2SeqAttention", False),
+    "transformer": ("src.models.transformer", "CharTransformer", False),
 }
 
 # Options that may change when a run is resumed (they only decide how long it runs).
