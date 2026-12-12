@@ -163,22 +163,46 @@ class CharTransformer(nn.Module):
     # decoding: plugs into Member 3's greedy_decode / beam_search
     # ------------------------------------------------------------------
     # The decoding functions call step(tokens, state) once per output
-    # character. Our state is (memory, src_pad, written): `written` holds
-    # every token produced so far, and each step runs the decoder on all of
-    # it and keeps the scores of the last position. Simple, not the fastest.
+    # character. Running the whole decoder again on everything written so far
+    # at every step would be very slow (step 300 would redo 300 positions).
+    #
+    # Speed trick ("caching"): the causal mask means old positions never
+    # change, so each step only computes the NEWEST position. For every decoder
+    # layer we keep `cache` = that layer's inputs for all positions so far; the
+    # new position's self-attention looks at that cache. The result is exactly
+    # the same as running the full decoder (checked in tests/test_models.py).
+    #
+    # state = (memory, src_pad, caches), caches = one tensor [N, t, d] per layer.
 
     def _step(self, tokens, state):
-        memory, src_pad, written = state
-        written = torch.cat([written, tokens.unsqueeze(1)], dim=1)   # add the newest token
-        logits = self.decode(written, memory, src_pad)
-        log_probs = F.log_softmax(logits[:, -1].float(), dim=-1)    # last position only
-        return log_probs, (memory, src_pad, written)
+        memory, src_pad, caches = state
+        t = caches[0].shape[1]                                   # how many tokens written so far
+        position = torch.full_like(tokens, t)
+        x = self.tgt_embedding(tokens) + self.tgt_position(position)
+        x = x.unsqueeze(1)                                       # [N, 1, d]: the newest position only
+
+        new_caches = []
+        for layer, cache in zip(self.transformer.decoder.layers, caches):
+            cache = torch.cat([cache, x], dim=1)                 # this layer's inputs so far
+            new_caches.append(cache)
+            # The same three blocks as nn.TransformerDecoderLayer (post-norm), for one position:
+            attn = layer.self_attn(x, cache, cache, need_weights=False)[0]
+            x = layer.norm1(x + attn)                            # 1. look at earlier Arabic letters
+            attn = layer.multihead_attn(x, memory, memory, key_padding_mask=src_pad, need_weights=False)[0]
+            x = layer.norm2(x + attn)                            # 2. look at the Franco chunk
+            ff = layer.linear2(layer.activation(layer.linear1(x)))
+            x = layer.norm3(x + ff)                              # 3. feed-forward
+        if self.transformer.decoder.norm is not None:
+            x = self.transformer.decoder.norm(x)
+
+        log_probs = F.log_softmax(self.output(x[:, 0]).float(), dim=-1)
+        return log_probs, (memory, src_pad, new_caches)
 
     @staticmethod
     def _reorder(state, index):
         """Beam search keeps / copies hypotheses: pick rows `index` of every tensor."""
-        memory, src_pad, written = state
-        return memory[index], src_pad[index], written[index]
+        memory, src_pad, caches = state
+        return memory[index], src_pad[index], [cache[index] for cache in caches]
 
     def _to_batch(self, texts):
         """List of Franco chunks -> padded ID tensor [B, S]."""
@@ -198,8 +222,10 @@ class CharTransformer(nn.Module):
 
         src = self._to_batch(texts)
         memory, src_pad = self.encode(src)
-        written = torch.empty((len(texts), 0), dtype=torch.long, device=self.device)
-        state = (memory, src_pad, written)
+        d_model = memory.shape[-1]
+        n_layers = len(self.transformer.decoder.layers)
+        caches = [memory.new_zeros((len(texts), 0, d_model)) for _ in range(n_layers)]
+        state = (memory, src_pad, caches)
 
         settings = dict(
             max_lengths=[max_output_length(len(t)) for t in texts],
