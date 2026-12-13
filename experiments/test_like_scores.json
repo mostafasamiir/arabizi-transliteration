@@ -68,7 +68,7 @@
       },
       "untouched_by_p7": {
         "rows": 1952,
-        "cer": 0.1413,
+        "cer": 0.1412,
         "wer": 0.3211
       },
       "matched_structure": {

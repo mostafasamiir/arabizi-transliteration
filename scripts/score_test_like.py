@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import json
 import sys
 from collections import Counter
@@ -56,21 +57,45 @@ def load_dev(rows_dev: Path) -> dict:
     return d
 
 
-DATA_VERSION = "Kaggle dataset version 2 (course-notes cleaning; 2,901 dev rows)"
+DEFAULT_MANIFEST = PROJECT_ROOT / "experiments" / "dev_views_manifest.json"
 
 
-def write_manifest(dev: dict, path: Path) -> None:
-    """Save the row IDs of every view, so every model is compared on the same rows."""
+def fingerprint(dev: dict) -> str:
+    """SHA-256 of every dev row's ID, model input and reference: changes with any data version."""
+    h = hashlib.sha256()
+    for i, fr, eg in zip(dev["ID"], dev["Franco_clean"], dev["Egyptian"]):
+        h.update(f"{i}\x00{fr}\x00{eg}\x01".encode("utf-8"))
+    return h.hexdigest()
+
+
+def views(dev: dict) -> dict:
     ids = dev["ID"]
-    views = {
+    return {
         "full_dev": ids,
         "test_like": [i for i, r in zip(ids, dev["reason"]) if not r],
         "matched_structure": [i for i, m in zip(ids, dev["matched"]) if m],
         "untouched_by_p7": [i for i, u in zip(ids, dev["untouched"]) if u],
     }
-    path.write_text(json.dumps({"data_version": DATA_VERSION,
-                                "counts": {k: len(v) for k, v in views.items()},
-                                "views": views}, indent=1), encoding="utf-8")
+
+
+def write_manifest(dev: dict, path: Path) -> None:
+    """Save the row IDs of every view and the data fingerprint."""
+    v = views(dev)
+    path.write_text(json.dumps({"dev_fingerprint": fingerprint(dev), "dev_rows": len(dev["ID"]),
+                                "counts": {k: len(x) for k, x in v.items()}, "views": v}, indent=1),
+                    encoding="utf-8")
+
+
+def check_manifest(dev: dict, path: Path) -> "list[str]":
+    """Differences between the current dev data and a saved manifest; empty = same data and views."""
+    saved = json.loads(Path(path).read_text(encoding="utf-8"))
+    problems = []
+    if saved.get("dev_fingerprint") != fingerprint(dev):
+        problems.append("the dev data (IDs, inputs or references) differs from the manifest's data version")
+    for name, ids in views(dev).items():
+        if saved.get("views", {}).get(name) != ids:
+            problems.append(f"view {name!r} selects different rows than the manifest")
+    return problems
 
 
 def exclusions(rows_dev: Path) -> dict:
@@ -129,7 +154,10 @@ def main() -> int:
     parser.add_argument("--dev", default="data/processed/rows_dev.parquet")
     parser.add_argument("--allow-raw", action="store_true", help="also score files predicted from raw Franco")
     parser.add_argument("--out", default=None, help="optional JSON output")
-    parser.add_argument("--manifest", default=None, help="optional JSON with the row IDs of every view")
+    parser.add_argument("--manifest", default=str(DEFAULT_MANIFEST),
+                        help="committed manifest (row IDs of every view + data fingerprint) to check against")
+    parser.add_argument("--write-manifest", action="store_true",
+                        help="(re)write the manifest instead of checking it; only after an agreed data change")
     args = parser.parse_args()
 
     paths = sorted({Path(p) for pattern in args.predictions for p in glob.glob(pattern)})
@@ -142,8 +170,19 @@ def main() -> int:
           + ", ".join(f"{n} {r}" for r, n in reasons.most_common()))
     print(f"Rows untouched by copy removal (P7): {sum(dev['untouched']):,}; "
           f"rows with matched line structure (TA): {sum(dev['matched']):,}")
-    if args.manifest:
-        write_manifest(dev, Path(args.manifest))
+    manifest = Path(args.manifest)
+    if args.write_manifest:
+        write_manifest(dev, manifest)
+        print(f"Wrote {manifest}")
+    elif manifest.is_file():
+        problems = check_manifest(dev, manifest)
+        if problems:
+            print(f"STOP: {args.dev} does not match {manifest}:\n  - " + "\n  - ".join(problems)
+                  + "\nUse the team's dataset version, or --write-manifest after an agreed data change.")
+            return 2
+        print(f"Dev data and views match {manifest.name}")
+    else:
+        print(f"No manifest at {manifest}; scores are not checked against a data version")
 
     results = []
     for p in paths:

@@ -134,10 +134,10 @@ def test_m1_numbers_keep_their_value_even_with_a_wrong_dictionary():
 def test_m1_keeps_word_final_tanween():
     # Regression: split_token used to treat a final tanween as punctuation, so
     # M1 learned and wrote "jdA" for "jdAF" (FAQ Q3: tashkeel is scored).
-    from src.models.ngram_baseline import split_token
+    from src.models.ngram_baseline import split_target_token
     gedan = "جدا" + chr(0x064B)
-    assert split_token(gedan + ".") == ("", gedan, ".")
-    assert split_token("«" + gedan + "»") == ("«", gedan, "»")
+    assert split_target_token(gedan + ".") == ("", gedan, ".")
+    assert split_target_token("«" + gedan + "»") == ("«", gedan, "»")
     cfg = {"dictionary": {"min_count": 1, "min_share": 0.3},
            "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10}}
     m = NgramBaseline(cfg)
@@ -147,3 +147,19 @@ def test_m1_keeps_word_final_tanween():
     # The plain spelling is still learned where it is the frequent one.
     m.fit([("gedan", "جدا")] * 5 + [("gedan", gedan)] * 2)
     assert m.dictionary["gedan"] == "جدا"
+
+
+
+def test_m1_franco_word_with_stray_tanween_is_still_transliterated():
+    # Regression (dev IDs 126730, 298605): the Arabic-side mark handling must
+    # not reach Franco tokens, or "3adaF" looks like Arabic and is copied as is.
+    from src.models.ngram_baseline import split_token
+    tanween = chr(0x064B)
+    assert split_token("3ada" + tanween) == ("", "3ada", tanween)
+    assert split_token("m7alya" + tanween + "،") == ("", "m7alya", tanween + "،")
+    cfg = {"dictionary": {"min_count": 1, "min_share": 0.3},
+           "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10}}
+    m = NgramBaseline(cfg)
+    m.fit([("3ada", "عادة"), ("m7alya", "محلية")] * 3)
+    assert m.predict(["3ada" + tanween])[0] == "عادة" + tanween
+    assert m.predict(["m7alya" + tanween + "،"])[0] == "محلية" + tanween + "،"

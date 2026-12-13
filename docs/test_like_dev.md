@@ -78,8 +78,11 @@ Arabizi words (`72` = حق). **1,713 of 2,901 rows** qualify. This is the
 closest view to the test and the one to compare models on, next to the
 official full-dev score.
 
-`--manifest experiments/dev_views_manifest.json` saves the row IDs of every
-view with the data version, so every model is compared on the same rows.
+`experiments/dev_views_manifest.json` (committed) holds the row IDs of every
+view and a SHA-256 fingerprint of the dev data (IDs, inputs, references).
+Every run of `score_test_like.py` checks the current dev data against it and
+**stops** if anything differs, so nobody compares models on another data
+version by accident. Only after an agreed data change: `--write-manifest`.
 
 ## M1 results (paired input, numbers kept before the dictionary, final tanween kept)
 
@@ -88,10 +91,11 @@ view with the data version, so every model is compared on the same rows.
 | `m1_f1_2026-12-13_official` (lowercased, full pool) | **0.1216 / 0.2419** | 0.0963 | **0.0668** | 0.1042 |
 | `m1_f1_2026-12-13_full_cased` | 0.1226 / 0.2443 | 0.0972 | 0.0675 | 0.1052 |
 | `m1_f1_2026-12-13_tune_lower` | 0.1585 / 0.3432 | 0.1327 | 0.1029 | 0.1396 |
-| `m1_f1_2026-12-13_tune_cased` | 0.1602 / 0.3489 | 0.1343 | 0.1044 | 0.1413 |
+| `m1_f1_2026-12-13_tune_cased` | 0.1602 / 0.3489 | 0.1343 | 0.1044 | 0.1412 |
 
 Keeping the word-final tanween (`جداً`, `أولاً`, `طبعاً`; the token splitter
-used to strip it as punctuation) lowered M1 from 0.1221 / 0.2465 to
+used to strip it as punctuation; Arabic and Franco tokens now have separate
+splitters, so a stray tanween on a Franco word like `3adaً` is still transliterated) lowered M1 from 0.1221 / 0.2465 to
 **0.1216 / 0.2419** on full dev, and from 0.0675 to 0.0668 on the
 matched-structure view.
 

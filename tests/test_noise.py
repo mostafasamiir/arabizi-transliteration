@@ -285,3 +285,19 @@ def test_matched_structure_view(tmp_path):
     score_test_like.write_manifest(d, tmp_path / "m.json")
     m = json.loads((tmp_path / "m.json").read_text(encoding="utf-8"))
     assert m["views"]["matched_structure"] == [1] and m["counts"]["full_dev"] == 2
+
+
+def test_manifest_is_checked_against_the_dev_data(tmp_path):
+    import score_test_like
+    dev = tmp_path / "rows_dev.parquet"
+    table = {"ID": [1, 2], "Franco": ["ana\n\ngay", "a\nb"], "Franco_clean": ["ana\n\ngay", "a\nb"],
+             "Egyptian": ["أنا\n\nجاي", "ا\n\nب"]}
+    pq.write_table(pa.Table.from_pydict(table), dev)
+    d = score_test_like.load_dev(dev)
+    m = tmp_path / "manifest.json"
+    score_test_like.write_manifest(d, m)
+    assert score_test_like.check_manifest(d, m) == []
+    changed = dict(table, Egyptian=["أنا\n\nجاي!", "ا\n\nب"])           # another data version
+    pq.write_table(pa.Table.from_pydict(changed), dev)
+    problems = score_test_like.check_manifest(score_test_like.load_dev(dev), m)
+    assert any("data version" in p for p in problems)

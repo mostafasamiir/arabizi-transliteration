@@ -1,5 +1,6 @@
 {
- "data_version": "Kaggle dataset version 2 (course-notes cleaning; 2,901 dev rows)",
+ "dev_fingerprint": "9b809913c4a4c8d443361811fcc9148c3bd002a2679aaffadc0d879d65af7a53",
+ "dev_rows": 2901,
  "counts": {
   "full_dev": 2901,
   "test_like": 2227,
