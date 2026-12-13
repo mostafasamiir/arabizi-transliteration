@@ -61,6 +61,11 @@ _FRANCO_WORD = re.compile(r"^[a-z0-9']+$")
 # word for "year") or to other numbers (5881 -> 1881). Digit tokens with an
 # apostrophe are Arabizi words (7'2 = haq) and keep the learned path.
 _NUMBER = re.compile(r"^\d+(?:[.,:/-]\d+)*%?$")
+# A hyphen between two word parts (el-nas, be-shakl, el-3alam). Numbers and
+# ranges (10-12, 2020-2021, COVID-19) are never split: every part must
+# contain a Latin letter.
+_HYPHEN = re.compile(r"(?<=[A-Za-z0-9'])-(?=[A-Za-z0-9'])")
+HYPHEN_MODES = ("keep", "split", "auto")
 _ARABIC_WORD = re.compile(r"^[ء-يً-ْ]+$")
 
 
@@ -168,6 +173,13 @@ class NgramBaseline:
         )
         self.decoding = ng.get("decoding", "viterbi")
         self.attach = set(config.get("output", {}).get("attach_prefixes", []))
+        # How a hyphenated Franco word is read: keep = one word (as learned);
+        # split = each part is a word ("el-nas" -> "el" + "nas", then the
+        # prefix joiner attaches al-); auto = keep it when the dictionary
+        # knows the whole word, otherwise split.
+        self.hyphens = config.get("output", {}).get("hyphens", "keep")
+        if self.hyphens not in HYPHEN_MODES:
+            raise ValueError(f"output.hyphens must be one of {HYPHEN_MODES}, got {self.hyphens!r}")
 
     # ------------------------------------------------------------------ fit
 
@@ -230,11 +242,63 @@ class NgramBaseline:
         # written on the letter before a final alef or alef maqsura (dA}mFA),
         # so it counts as present there. Marks on earlier letters don't count
         # (katab with fathas on k and t still gets the final fatha).
+        return map_punct(lead) + out + self._trail(out, trail)
+
+    @staticmethod
+    def _trail(out: str, trail: str) -> str:
+        """Trailing punctuation for a translated word, without doubling its final diacritic."""
         marks = _LEADING_MARKS.match(trail)
         if marks and out:
             kept = "".join(ch for ch in marks.group() if ch not in _final_marks(out))
             trail = kept + trail[marks.end():]
-        return map_punct(lead) + out + map_punct(trail)
+        return map_punct(trail)
+
+    def hyphen_parts(self, token: str) -> List[str]:
+        """
+        The bare word parts a hyphenated Franco token is read as, or [token]
+        when it stays one word. Punctuation around the token is not included
+        (translate_token puts it back around the joined group).
+
+        Never split: numbers and ranges (a part without a Latin letter:
+        10-12, COVID-19), spelled-out letters (every part one character:
+        k-t-b), codes (a part mixing capitals and digits: HLA-B27, B2-B3) and
+        all-capital tokens (HLA-DR).
+        """
+        if self.hyphens == "keep" or "-" not in token:
+            return [token]
+        lead, core, trail = split_token(token)
+        parts = _HYPHEN.split(core)
+        letters = [ch for ch in core if ch.isalpha()]
+        if (len(parts) < 2
+                or not all(re.search("[A-Za-z]", p) for p in parts)
+                or all(len(p) == 1 for p in parts)
+                or any(re.search("[A-Z]", p) and re.search(r"\d", p) for p in parts)
+                or (len(letters) >= 2 and all(ch.isupper() for ch in letters))):
+            return [token]
+        if self.hyphens == "auto" and (core if self.case_sensitive else core.lower()) in self.dictionary:
+            return [token]
+        return parts
+
+    def translate_token(self, token: str, cache: "Dict[str, str] | None" = None) -> str:
+        """
+        One Franco token, hyphen mode applied. Split parts are translated and
+        joined as one group (so "el" attaches inside it), then the token's
+        own punctuation is put back: "(el-rabetet" -> "(" + AlrAbTp.
+        """
+        cache = {} if cache is None else cache
+        parts = self.hyphen_parts(token)
+        if len(parts) == 1:
+            if token not in cache:
+                cache[token] = self.translate_word(token)
+            return cache[token]
+        lead, _, trail = split_token(token)
+        words = []
+        for part in parts:
+            if part not in cache:
+                cache[part] = self.translate_word(part)
+            words.append(cache[part])
+        group = self.join_words(words)
+        return map_punct(lead) + group + self._trail(group, trail)
 
     def predict(self, rows: Sequence[str]) -> List[str]:
         """
@@ -250,9 +314,7 @@ class NgramBaseline:
             for line in clean_franco(row).split("\n"):
                 words = []
                 for token in line.split(" ") if line else []:
-                    if token not in cache:
-                        cache[token] = self.translate_word(token)
-                    words.append(cache[token])
+                    words.append(self.translate_token(token, cache))
                 lines.append(self.join_words(words))
             out_rows.append(to_arabic_digits("\n".join(lines)))
         return out_rows

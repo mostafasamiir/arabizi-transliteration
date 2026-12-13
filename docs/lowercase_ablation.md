@@ -14,15 +14,15 @@ dictionary that **keeps case** (`dictionary.case_sensitive: true`,
 
 Official metrics (`src/evaluation/metrics.py`), full dev (2,901 rows), dev
 input `Franco_clean` (INTERFACES §8.1), numbers copied before dictionary
-lookup, word-final tanween kept. Re-run on 2026-12-13; same results as
+lookup, word-final tanween kept, hyphens `auto`. Re-run on 2026-12-13; same results as
 `docs/test_like_dev.md`:
 
 | Training data | Case kept | Lowercased | Lowercasing gain |
 | :-- | --: | --: | --: |
-| Tuning subset (200,000 chunks) | CER 0.1602 · WER 0.3489 | CER 0.1585 · WER 0.3432 | **0.0017** CER |
-| Full pool (6.52M chunks) | CER 0.1226 · WER 0.2443 | CER 0.1216 · WER 0.2419 | **0.0010** CER |
-| Matched structure, tuning data | 0.1044 | 0.1029 | 0.0015 |
-| Matched structure, full pool | 0.0675 | 0.0668 | 0.0007 |
+| Tuning subset (200,000 chunks) | CER 0.1541 · WER 0.3385 | CER 0.1527 · WER 0.3336 | **0.0014** CER |
+| Full pool (6.52M chunks) | CER 0.1200 · WER 0.2414 | CER 0.1193 · WER 0.2394 | **0.0007** CER |
+| Matched structure, tuning data | 0.0997 | 0.0984 | 0.0013 |
+| Matched structure, full pool | 0.0657 | 0.0652 | 0.0005 |
 
 Run names: `m1_f1_2026-12-13_tune_cased`, `m1_f1_2026-12-13_tune_lower`,
 `m1_f1_2026-12-13_full_cased`, `m1_f1_2026-12-13_official` (lowercased, full
@@ -31,7 +31,7 @@ pool).
 **Reading.**
 - **Lowercasing helps M1, but by less than the 0.002 threshold.** On the
   tuning data the gain (0.0018) is close to it. With 32× more data it halves
-  (0.0010): more data means each cased spelling (`Ana`, `ANA`) is seen often
+  (0.0007): more data means each cased spelling (`Ana`, `ANA`) is seen often
   enough on its own.
 - **Where the gain comes from.** With case kept, the dictionary has 914,549
   instead of 864,466 entries on the full pool. The extra entries can only be
@@ -71,6 +71,6 @@ Steps, with everything else equal to the M2 tuning run `m2_f3_2026-12-12_tune`:
 
 ## Decision so far
 
-M1: **keep case in the shared cleaning** (gain 0.0007–0.0017 < 0.002 on every view). M1
+M1: **keep case in the shared cleaning** (gain 0.0005–0.0014 < 0.002 on every view). M1
 itself keeps looking words up lowercased, as before. Final decision after
 the M2 run.
