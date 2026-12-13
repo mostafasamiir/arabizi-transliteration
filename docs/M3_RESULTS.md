@@ -14,7 +14,7 @@ WER are better.
   was the last one (step 101,939), so the model was still improving slowly.
 - `dev_small` CER during training fell from 14.0% (5k steps) to 11.5% (30k), 10.7% (65k), and 10.4% (end).
   The scheduler halved the learning rate three times (1e-3 to 1.25e-4) as progress slowed.
-- For comparison: full-trained M2 + F3 has 10.97% CER / 22.42% WER (`docs/M2_RESULTS.md`). The tuning-run F2/F3 feature comparison is also in that file. M1 has about 14.9% CER.
+- For comparison: full-trained M2 + F3 has 10.97% CER / 22.42% WER (`docs/M2_RESULTS.md`). The tuning-run F2/F3 feature comparison is also in that file. Full-trained M4 (F3) has 11.42% / 21.93% (`docs/M4_RESULTS.md`), and M1 has 12.96% / 25.29% (`m1_f1_2026-12-13_official`). M3 is best on both CER and WER; the full ranking is in `docs/report/member3_sections.md` (Table 1) and `notebooks/04_model_comparison.ipynb`.
 
 ## 2. Beam search against greedy decoding
 

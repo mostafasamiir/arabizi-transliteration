@@ -144,7 +144,21 @@ dev split.
 - The best checkpoint was the last one, so a second epoch could still improve the model slightly. The
   team's contract limits full runs to one epoch so that all models get the same budget.
 
-[TBD: M2 and M4 rows from their `run_info.json`.]
+**M2 and M4 runs** (Kaggle T4, from their `run_info.json` and results files):
+
+| Run | Data | Steps | Epochs | Train time | Stop reason | Best step |
+| :--- | :--- | ---: | ---: | ---: | :--- | ---: |
+| `m2_f2_2026-12-11_tune` | tune | 100,000 | 32.0 | 116 min | [TBD] | 80,000 |
+| `m2_f3_2026-12-12_tune` | tune | 120,000 | 38.3 | 225 min | step budget | 115,000 |
+| `m2_f3_2026-12-12_full` | full | 101,939 | 1.0 | 204 min | one epoch | 100,000 |
+| `m4_f3_2026-12-12_full` | full | 101,939 | 1.0 | 182 min | one epoch | 100,000 |
+
+The final runs of all three neural models made exactly one pass over the same 6,523,898 chunks
+(101,939 batches of 64).
+
+- M2's and M4's best checkpoints were at step 100,000, with the last check (101,939) equal or slightly
+  worse, so both had levelled off.
+- M3's best was its last step.
 
 ---
 
@@ -162,16 +176,25 @@ All runs are scored on the same full dev split with the same metric code, and co
 
 | Model | Features | Run | CER | WER | Exact rows |
 | :--- | :--- | :--- | ---: | ---: | ---: |
-| M1 n-gram baseline | F1 | [TBD] | [TBD: ≈ 14.9%] | [TBD] | [TBD] |
-| M2 BiLSTM-CTC | F3 | `m2_f3_2026-12-12_full` | 10.97% | 22.42% | 2 / 2,901 |
-| M3 Seq2Seq + attention | F3 + F4 | `m3_f3f4_2026-12-12_full` | **10.55%** | **19.04%** | 1 / 2,901 |
-| M4 Transformer | [TBD] | [TBD] | [TBD] | [TBD] | [TBD] |
+| Rank | Model | Features | Run | CER | WER | Exact rows | Train time | Dev decoding (2,901 rows) |
+| ---: | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| 1 | M3 Seq2Seq + attention | F3 + F4 | `m3_f3f4_2026-12-12_full` | **10.55%** | **19.04%** | 1 / 2,901 | 160 min | 27.9 min (beam) |
+| 2 | M2 BiLSTM-CTC | F3 | `m2_f3_2026-12-12_full` | 10.97% | 22.42% | 2 / 2,901 | 204 min | greedy CTC |
+| 3 | M4 Transformer | F3 | `m4_f3_2026-12-12_full` | 11.42% | 21.93% | 2 / 2,901 | 182 min | 82 min (beam) |
+| 4 | M1 dictionary + n-gram fallback | F1 | `m1_f1_2026-12-13_official` | 12.96% | 25.29% | 2 / 2,901 | 1.7 min (no training) | 2.5 s |
 
-M2's final full-training numbers are from `docs/M2_RESULTS.md`; its tuning-run F2/F3 comparison is there too. M3's are from `docs/M3_RESULTS.md`.
+- Sources: `docs/M2_RESULTS.md`, `docs/M3_RESULTS.md` and `docs/M4_RESULTS.md`, plus Member 1's results file.
+- Model sizes: M2 2.5M parameters, M4 6.0M, M3 15.9M (10.5M of them the F4 word table). M1 is a lookup
+  table of 864,466 words plus 26,706 n-gram rules.
+- Scoring:
+  - M1 was scored after the 2026-12-13 metric update (Project FAQ: `,` `?` `;` `%` in Arabic form on both
+    sides). The neural models were scored just before it.
+  - Re-scoring the saved M3 predictions with the updated code changes CER by less than 0.0001 (WER
+    19.04% → 19.02%), and Member 1 measured about 0.0002 for M1, so the ranking is not affected.
 
-**Discussion** (M1 and M4 comparisons to complete when their numbers are in):
+**Discussion**
 
-- **M3 is currently the best model.** It cuts the CER of full-trained M2 by 0.42 points and its WER by 3.38 points.
+- **M3 is the best model.** It cuts the CER of full-trained M2 by 0.42 points and its WER by 3.38 points.
   - The WER gap is the larger one: when a seq2seq decoder conditions on what it already wrote, it produces
     whole correct words more often than CTC, which predicts each position independently.
   - Even with greedy decoding, M3 (10.77%) beats full-trained M2 (10.97%).
@@ -186,4 +209,21 @@ M2's final full-training numbers are from `docs/M2_RESULTS.md`; its tuning-run F
 - **Error floor.** Some references are reworded translations rather than transliterations, and spelling
   variants (`إذا`/`اذا`) count as errors because normalization is forbidden. No model can reach 0%, and
   exact whole-row matches stay near zero for every model.
-- [TBD: M4, and the final choice for test day.]
+- **M4 against the LSTM models.** The Transformer has a lower WER than M2 (21.93% vs 22.42%) but a higher
+  CER (11.42% vs 10.97%), and it is behind M3 on both.
+  - It learned slowest: 17.9% `dev_small` CER at 5,000 steps, against about 12–14% for the LSTM models
+    (Figure 2).
+  - It also levelled off at about 11%.
+  - With one epoch of data, the LSTMs' built-in bias toward left-to-right, nearly monotonic reading seems
+    to suit this task better than self-attention, which has to learn that order from the data.
+  - M4's beam decoding is also about 3 times slower than M3's (82 vs 28 min).
+- **All learned models beat the baseline clearly.** M1 (12.96%) is a strong baseline: one dictionary
+  lookup per word already fixes most of the text. M3 removes about 19% of M1's character errors and 25% of
+  its word errors.
+- **Training curves (Figure 2).** M2 learns fastest at the start. M3 passes it after about 45,000 steps.
+- **Error analysis** (Member 4, `docs/M4_RESULTS.md`). 7.7% of the dev rows hold 45% of all character
+  errors, because their references contain text that is not in the Franco. Latin words, hamza and diacritics
+  are the hardest characters for every model.
+- **Choice for test day: M3 with beam search** [TBD: confirm the team decision]. It has the lowest CER (the
+  ranking metric) and the lowest WER. It decodes the 2,901 dev rows in 28 minutes on a T4, well inside the
+  3-hour budget. Greedy decoding (10.77%) is the fallback if the test set is much larger than expected.
