@@ -274,6 +274,28 @@ _DIGITS_ONLY = re.compile(r"^\d+$")
 _ANY_ARABIC_DIGIT = re.compile("[0-9\u0660-\u0669\u06F0-\u06F9]")
 _ARABIC_LETTER_ONLY = re.compile("[\u0621-\u063A\u0641-\u064A]")
 NUMBER_READING = "#"
+DIGIT_STRATEGIES = ("majority", "conservative", "hybrid")
+# Punctuation that may surround a digit WORD: ordinary sentence punctuation
+# and brackets / quotes. Anything else (%, a sign, a currency symbol, a
+# decimal or range part) makes the token a number, always.
+_WORD_LEAD = set("(\"'\u00ab[")
+_WORD_TRAIL = set(".,!?;:)\"'\u00bb]\u060c\u061f\u061b")
+
+
+def digit_word_candidate(token: str, case_sensitive: bool = False) -> "str | None":
+    """
+    The digit-only core of a token that may be an Arabizi digit word, or None.
+    Decided on the ORIGINAL token, so 72%, -72, +72, 72.5, 72-76 stay numbers.
+
+    >>> [digit_word_candidate(t) for t in ("72", "72,", "(72)", "72%", "-72", "72.5", "72-76", "7a2")]
+    ['72', '72', '72', None, None, None, None, None]
+    """
+    lead, core, trail = split_token(token)
+    if not _DIGITS_ONLY.match(core):
+        return None
+    if any(ch not in _WORD_LEAD for ch in lead) or any(ch not in _WORD_TRAIL for ch in trail):
+        return None
+    return core
 
 
 def count_digit_readings(line_pairs: Iterable[Tuple[str, str]], lower: bool = True,
@@ -362,6 +384,9 @@ class NgramBaseline:
         # "rules"}}; learned by fit_digit_words() from line-aligned train rows.
         self.use_digit_words = bool(c_cfg.get("digit_words", False))
         self.digit_min_count = int(c_cfg.get("digit_words_min_count", 50))
+        self.digit_strategy = c_cfg.get("digit_words_strategy", "conservative")
+        if self.digit_strategy not in DIGIT_STRATEGIES:
+            raise ValueError(f"digit_words_strategy must be one of {DIGIT_STRATEGIES}, got {self.digit_strategy!r}")
         self.digit_words: Dict[str, dict] = {}
         # Lowercasing ablation (INTERFACES.md §4): by default Franco words are
         # looked up lowercased ("Ana" and "ana" share one entry);
@@ -586,12 +611,15 @@ class NgramBaseline:
 
     def fit_digit_words(self, line_pairs: Iterable[Tuple[str, str]]) -> int:
         """
-        Learn which digit-only tokens are Arabizi words. A token qualifies when
-        it was written as an Arabic word at least digit_words_min_count times
-        and one word has >= 80% of those readings (72 -> haq). Its default is
-        the majority reading (word or number); a previous / next Franco word
-        switches it when that context chose the other reading >= 80% of >= 5
-        times. Everything else stays a number. Returns the number of tokens.
+        Learn which digit-only tokens can be Arabizi words. A token qualifies
+        when it was written as an Arabic word at least digit_words_min_count
+        times and one word has >= 80% of those readings (72 -> haq). For each
+        qualifying token the counts are kept: overall (word vs number) and by
+        previous / next context word. Context words are keyed by their
+        dictionary translation, so spelling variants share evidence
+        (sa3a and sa3'a both count as the Arabic word for "hour").
+        Which reading wins is decided at prediction by digit_words_strategy.
+        Returns the number of qualifying tokens.
         """
         readings, before, after = count_digit_readings(
             line_pairs, lower=not self.case_sensitive, alignment=self.alignment)
@@ -608,33 +636,69 @@ class NgramBaseline:
             word, n_word = words.most_common(1)[0]
             if n_word / total_words < 0.8:
                 continue
-            default = "word" if total_words >= numbers else "number"
-            rules = {}
+            ctx: Dict[str, List[int]] = {}
             for side, counts in (("<", before), (">", after)):
-                grouped: Dict[str, Counter] = defaultdict(Counter)
                 for (x, y, r), n in counts.items():
-                    if (y if side == "<" else x) == d:
-                        grouped[x if side == "<" else y]["number" if r == NUMBER_READING else "word"] += n
-                for ctx, c in grouped.items():
-                    total = sum(c.values())
-                    reading, n = c.most_common(1)[0]
-                    if total >= 5 and n / total >= 0.8 and reading != default:
-                        rules[side + ctx] = reading
-            self.digit_words[d] = {"word": word, "default": default, "rules": rules}
+                    if (y if side == "<" else x) != d:
+                        continue
+                    key = side + self._context_key(x if side == "<" else y)
+                    c = ctx.setdefault(key, [0, 0])
+                    c[0 if r != NUMBER_READING else 1] += n
+            self.digit_words[d] = {"word": word, "prior": [total_words, numbers], "ctx": ctx}
         return len(self.digit_words)
 
+    def _context_key(self, franco_word: str) -> str:
+        """A neighbour word as context: its dictionary translation if known, else itself."""
+        return self.dictionary.get(franco_word, franco_word)
+
+    def digit_reading(self, d: str, prev: str, nxt: str) -> str:
+        """
+        "word" or "number" for digit token d between Franco words prev and nxt,
+        following digit_words_strategy:
+          majority     - the more frequent reading, unless a context chose the
+                         other one >= 80% of >= 5 times
+          conservative - number, unless a context chose the word >= 80% of
+                         >= 5 times (and no context strongly chose the number)
+          hybrid       - naive Bayes: prior odds times the likelihood ratio of
+                         each context (add-one smoothing); word if odds > 1
+        """
+        entry = self.digit_words.get(d)
+        if not entry or "prior" not in entry:
+            return "number"
+        n_word, n_num = entry["prior"]
+        ctxs = [entry["ctx"].get("<" + self._context_key(prev)), entry["ctx"].get(">" + self._context_key(nxt))]
+        strong = set()
+        for c in ctxs:
+            if c and sum(c) >= 5:
+                share_word = c[0] / sum(c)
+                if share_word >= 0.8:
+                    strong.add("word")
+                elif share_word <= 0.2:
+                    strong.add("number")
+        if self.digit_strategy == "majority":
+            default = "word" if n_word >= n_num else "number"
+            return strong.pop() if len(strong) == 1 else default
+        if self.digit_strategy == "conservative":
+            return "word" if strong == {"word"} else "number"
+        # hybrid
+        n_ctx = max(len(entry["ctx"]), 1)
+        odds = (n_word + 1) / (n_num + 1)
+        for c in ctxs:
+            cw, cn = c if c else (0, 0)
+            odds *= ((cw + 1) / (n_word + n_ctx)) / ((cn + 1) / (n_num + n_ctx))
+        return "word" if odds > 1 else "number"
+
     def _digit_word(self, words: Sequence[str], k: int, token: str, out: str) -> str:
-        """Read a digit-only token as its learned Arabizi word when the rules say so."""
-        entry = self.digit_words.get(words[k])
-        if not entry:
+        """Read a digit-only token as its learned Arabizi word when the strategy says so."""
+        d = digit_word_candidate(token, self.case_sensitive)
+        if d is None or d not in self.digit_words:
             return out
         prev, nxt = _neighbours(words, k)
-        votes = {entry["rules"].get("<" + prev), entry["rules"].get(">" + nxt)} - {None}
-        reading = votes.pop() if len(votes) == 1 else entry["default"]
-        if reading != "word":
+        if self.digit_reading(d, prev, nxt) != "word":
             return out
         lead, _, trail = split_token(token)
-        return map_punct(lead) + entry["word"] + self._trail(entry["word"], trail)
+        word = self.digit_words[d]["word"]
+        return map_punct(lead) + word + self._trail(word, trail)
 
     @staticmethod
     def _attach(prefix: str, out: str) -> str:

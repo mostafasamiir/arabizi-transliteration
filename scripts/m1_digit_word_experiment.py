@@ -30,7 +30,9 @@ sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
 
 from m1_hyphen_experiment import chunks_without, pick_holdout  # noqa: E402
 from src.evaluation.metrics import clean_metric_text, corpus_metrics, edit_distance  # noqa: E402
-from src.models.ngram_baseline import NgramBaseline  # noqa: E402
+from src.models.ngram_baseline import (  # noqa: E402
+    DIGIT_STRATEGIES, NgramBaseline, _neighbours, digit_word_candidate, split_token,
+)
 from src.preprocessing.cleaner import to_arabic_digits  # noqa: E402
 
 
@@ -45,6 +47,20 @@ def row_lines_without(path: Path, excluded: set):
             el = [l for l in eg.split("\n") if l.strip()]
             if len(fl) == len(el):
                 yield from zip(fl, el)
+
+
+def count_readings(model: NgramBaseline, rows) -> int:
+    """How many candidate digit tokens the current strategy reads as a word."""
+    n = 0
+    for line in (l for r in rows for l in r.split("\n")):
+        toks = line.split()
+        keys = model._line_keys(toks)
+        for k, tok in enumerate(toks):
+            d = digit_word_candidate(tok)
+            if d in model.digit_words:
+                prev, nxt = _neighbours(keys, k)
+                n += model.digit_reading(d, prev, nxt) == "word"
+    return n
 
 
 def main() -> int:
@@ -76,24 +92,40 @@ def main() -> int:
               context_chunks=chunks_without(chunks, excluded) if model.use_context else None)
     n_words = model.fit_digit_words(row_lines_without(data / "rows_train.parquet", excluded))
     print(f"Built in {(time.time() - started) / 60:.1f} min; digit words: "
-          + ", ".join(f"{d} -> {e['word']} (default {e['default']}, {len(e['rules'])} rules)"
+          + ", ".join(f"{d} -> {e['word']} (word {e['prior'][0]} / number {e['prior'][1]}, {len(e['ctx'])} contexts)"
                       for d, e in model.digit_words.items()))
 
     results, rows = {}, {}
-    for name, use in (("off", False), ("on", True)):
+    settings = [("off", False, None)] + [(f"on, {st}", True, st) for st in DIGIT_STRATEGIES]
+    for name, use, strategy in settings:
         model.use_digit_words = use
+        if strategy:
+            model.digit_strategy = strategy
         hyp = model.predict(src)
         m = corpus_metrics(ref, hyp, reference_ids=ids, prediction_ids=ids)
         rows[name] = [edit_distance(r, clean_metric_text(to_arabic_digits(h))) for r, h in zip(refs_clean, hyp)]
         results[name] = {"cer": round(m["cer"], 5), "wer": round(m["wer"], 5), "char_errors": m["char_errors"]}
-    diff = [a - b for a, b in zip(rows["on"], rows["off"])]
-    results["on"]["rows_better"] = sum(d < 0 for d in diff)
-    results["on"]["rows_worse"] = sum(d > 0 for d in diff)
-    tokens = sum(1 for s in src for w in s.split() if w in model.digit_words)
-    print(f"\n{'setting':<5} {'CER':>8} {'WER':>8} {'edits':>9}   (held-out tokens that are digit words: {tokens})")
+        if strategy:
+            results[name]["word_readings"] = count_readings(model, src)
+
+    # Shared eligibility (the same function prediction uses)
+    candidates = protected = 0
+    for line in (l for s_ in src for l in s_.split("\n")):
+        for tok in line.split():
+            core = split_token(tok)[1]
+            if core in model.digit_words:
+                if digit_word_candidate(tok) is None:
+                    protected += 1
+                else:
+                    candidates += 1
+    print(f"\nheld-out tokens of {sorted(model.digit_words)}: {candidates} candidates, {protected} protected numbers (%, sign, decimal, range)")
+    print(f"{'setting':<18} {'CER':>8} {'WER':>8} {'edits':>9} {'better':>7} {'worse':>6} {'read as word':>13}")
     for name, r in results.items():
-        print(f"{name:<5} {r['cer']:>8.5f} {r['wer']:>8.5f} {r['char_errors']:>9,}")
-    print(f"on vs off: {results['on']['rows_better']} rows better, {results['on']['rows_worse']} worse")
+        diff = [x - y for x, y in zip(rows[name], rows["off"])]
+        r["rows_better"], r["rows_worse"] = sum(d < 0 for d in diff), sum(d > 0 for d in diff)
+        print(f"{name:<18} {r['cer']:>8.5f} {r['wer']:>8.5f} {r['char_errors']:>9,} {r['rows_better']:>7} "
+              f"{r['rows_worse']:>6} {r.get('word_readings', 0):>13}")
+    tokens = {"candidates": candidates, "protected": protected}
     Path(args.out).write_text(json.dumps({"held_out_rows": len(ids), "seed": args.seed, "digit_words": model.digit_words,
                                           "held_out_digit_word_tokens": tokens, "results": results,
                                           "held_out_ids": ids}, ensure_ascii=False, indent=1), encoding="utf-8")
