@@ -198,6 +198,7 @@ def test_metrics_format_dev_answers_like_the_test():
 
 
 def test_faq_exclusion_reason_and_test_like_scoring(tmp_path):
+    import pytest
     from src.preprocessing.noise import (
         TEST_LIKE_ARABIC, TEST_LIKE_LATIN, TEST_LIKE_NUMBER, faq_exclusion_reason,
     )
@@ -206,18 +207,35 @@ def test_faq_exclusion_reason_and_test_like_scoring(tmp_path):
     assert faq_exclusion_reason("khلال", "خلال") == TEST_LIKE_ARABIC
     assert faq_exclusion_reason("4 ayam", "أربع أيام") == TEST_LIKE_NUMBER
     assert faq_exclusion_reason("4 ayam", AR[4] + " أيام") is None
+    # Arabic punctuation alone is not an Arabic word.
+    assert faq_exclusion_reason("dah" + chr(0x060C) + " tamam", "ده، تمام") is None
 
     import score_test_like
-    ids = [1, 2]
     dev = tmp_path / "rows_dev.parquet"
-    pq.write_table(pa.Table.from_pydict({"ID": ids, "Franco": ["ana", "el DNA"],
-                                         "Franco_clean": ["ana", "el DNA"],
-                                         "Egyptian": ["أنا", "الـ DNA"]}), dev)
-    preds = tmp_path / "m1_f1_2026-12-13_x_predictions.parquet"
-    pq.write_table(pa.Table.from_pydict({"ID": ids, "Franco": ["ana", "el DNA"],
-                                         "Egyptian": ["أنا", "الـ DNA"],
-                                         "Predicted": ["أنا", "الـ دي إن إيه"]}), preds)
-    excluded = score_test_like.exclusions(dev)
-    assert excluded == {2: TEST_LIKE_LATIN}
-    r = score_test_like.score_file(preds, excluded)
-    assert r["test_like_rows"] == 1 and r["test_like_cer"] == 0.0 and r["dev_cer"] > 0
+    pq.write_table(pa.Table.from_pydict({
+        "ID": [1, 2, 3],
+        "Franco": ["ana", "el DNA", "ana في gay"],            # raw column
+        "Franco_clean": ["ana", "el DNA", "ana gay"],         # P7 removed the copied word
+        "Egyptian": ["أنا", "الـ DNA", "أنا جاي"],
+    }), dev)
+    d = score_test_like.load_dev(dev)
+    assert d["reason"] == [None, TEST_LIKE_LATIN, None]
+    assert d["untouched"] == [True, True, False]
+
+    def preds(name, franco, ids=(1, 2, 3), refs=("أنا", "الـ DNA", "أنا جاي")):
+        p = tmp_path / f"m1_f1_2026-12-13_{name}_predictions.parquet"
+        pq.write_table(pa.Table.from_pydict({"ID": list(ids), "Franco": list(franco), "Egyptian": list(refs),
+                                             "Predicted": ["أنا", "الـ دي إن إيه", "أنا جاي"][:len(ids)]}), p)
+        return p
+
+    r = score_test_like.score_file(preds("paired", ["ana", "el DNA", "ana gay"]), d)
+    assert r["input"] == "paired (Franco_clean)"
+    assert r["test_like"]["rows"] == 2 and r["test_like"]["cer"] == 0.0 and r["full_dev"]["cer"] > 0
+    assert r["untouched_by_p7"]["rows"] == 2
+
+    raw = preds("raw", ["ana", "el DNA", "ana في gay"])
+    with pytest.raises(score_test_like.StaleFile):
+        score_test_like.score_file(raw, d)
+    assert score_test_like.score_file(raw, d, allow_raw=True)["input"] == "raw input"
+    with pytest.raises(score_test_like.StaleFile):                 # older split: other IDs
+        score_test_like.score_file(preds("old", ["ana", "el DNA"], ids=(1, 2), refs=("أنا", "الـ DNA")), d)

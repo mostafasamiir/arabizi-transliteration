@@ -46,6 +46,12 @@ _TOKEN = re.compile(r"^([^\w']*)(.*?)([^\w']*)$", re.S)
 _ARABIC_LETTER = re.compile(r"[؀-ۿ]")
 # What counts as a clean word on each side when learning the F1 table.
 _FRANCO_WORD = re.compile(r"^[a-z0-9']+$")
+# A whole number token: 2026, 3.75, 1,250,000, 12:30, 6/10, 50%. Its value is
+# copied (to_arabic_digits formats it), never looked up: the dictionary,
+# learned from positional word pairs, maps some numbers to words (1289 -> a
+# word for "year") or to other numbers (5881 -> 1881). Digit tokens with an
+# apostrophe are Arabizi words (7'2 = haq) and keep the learned path.
+_NUMBER = re.compile(r"^\d+(?:[.,:/-]\d+)*%?$")
 _ARABIC_WORD = re.compile(r"^[ء-يً-ْ]+$")
 
 
@@ -169,6 +175,8 @@ class NgramBaseline:
             return map_punct(lead)
         if _ARABIC_LETTER.search(core):
             out = core                                   # already Arabic script
+        elif _NUMBER.match(core):
+            out = core                                   # a number keeps its value
         elif (core if self.case_sensitive else core.lower()) in self.dictionary:
             out = self.dictionary[core if self.case_sensitive else core.lower()]
         elif not any(ch.isalpha() for ch in core):

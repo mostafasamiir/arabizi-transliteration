@@ -32,6 +32,12 @@ from typing import List, Optional, Tuple
 
 ARABIC_LETTER = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]")
 LATIN_LETTER = re.compile(r"[A-Za-z]")
+# NOTE: ARABIC_LETTER is the whole Arabic block, so it also matches Arabic
+# punctuation, digits and tanween (dah،, 3adaً). The frozen pipeline (data
+# version 2) used it as is: about 0.17% of training Franco characters were
+# dropped as "foreign word left" for punctuation alone. Kept for
+# reproducibility; new checks use ARABIC_WORD_LETTER (letters only).
+ARABIC_WORD_LETTER = re.compile(r"[\u0621-\u063A\u0641-\u064A\u066E-\u066F\u0671-\u06D3\u06FA-\u06FF\uFB50-\uFDFF\uFE70-\uFEFC]")
 
 # Characters stripped from a word's edges before comparing it with a word on
 # the other side: brackets, quotes and sentence punctuation in both scripts.
@@ -294,6 +300,8 @@ def faq_exclusion_reason(franco_clean: str, reference: str) -> Optional[str]:
     'Latin word in the answer (FAQ Q1)'
     >>> faq_exclusion_reason("felدرس dah", "في الدرس ده")
     'Arabic script in the Franco (FAQ Q2)'
+    >>> faq_exclusion_reason("ah, tamam، 3adaً", "آه، تمام، عادةً") is None   # Arabic comma, tanween
+    True
     >>> faq_exclusion_reason("ba2alhom 4 ayam", "بقالهم أربع أيام")
     'number written as words (FAQ Q5)'
     >>> faq_exclusion_reason("sana 2024\\nfe 4 ayam", "سنة 2024\\nفي 4 أيام") is None
@@ -301,7 +309,7 @@ def faq_exclusion_reason(franco_clean: str, reference: str) -> Optional[str]:
     """
     if LATIN_LETTER.search(reference):
         return TEST_LIKE_LATIN
-    if ARABIC_LETTER.search(franco_clean):
+    if ARABIC_WORD_LETTER.search(franco_clean):
         return TEST_LIKE_ARABIC
     fr_lines = [l for l in franco_clean.split("\n") if l.strip()]
     eg_lines = [l for l in reference.split("\n") if l.strip()]

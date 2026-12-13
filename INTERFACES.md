@@ -103,7 +103,7 @@ This file defines how the parts of the system connect and the rules every member
 | `data/processed/rows_train.parquet`, `rows_dev.parquet`, `rows_dev_small.parquet` | `ID`, `Franco`, `Franco_clean`, `Egyptian` |
 | `data/processed/chunks_train.parquet` | `chunk_id` (`<ID>_<k>`, k from 0), `ID`, `k`, `Franco_clean`, `Egyptian` |
 
-- `Franco` is the original input; `Franco_clean` is the output of the cleaning function (§4); `Egyptian` has whitespace cleanup only.
+- `Franco` is the original input, unchanged, kept for auditing only. `Franco_clean` is `clean_franco()` (P1–P3, P5) **and then** rule P7: copied foreign words removed. `Egyptian` is `clean_egyptian()` (P3, P5, P6 digits) **and then** P7, removing the same words. So `Franco_clean` and `Egyptian` are the paired texts; `Franco` is not paired with `Egyptian` in 949 of 2,901 dev rows. Mostly-Arabic, empty and duplicate rows are already dropped.
 - CSV is used only for small human-readable outputs (predictions, submissions), always UTF-8.
 
 ### 3.4 Chunking
@@ -274,6 +274,7 @@ The predictor can load any model from this folder alone.
 | Rule | Agreement |
 | :--- | :--- |
 | Single source | CER, WER and exact match **MUST** come from `metrics.py` |
+| Dev input | Models predict from `Franco_clean`, the text paired with the reference, never from the raw `Franco` column (`scripts/evaluate.py`, `scripts/baseline.py`). The test set comes with copied words already removed (course notes 2–3), so `Franco_clean` is the test-like input. Prediction itself never needs the reference: `clean_franco()` leaves `Franco_clean` unchanged |
 | Text compared | Full rows, after rule P3 (spaces collapsed, line ends trimmed); **no** other normalization. Diacritics, digits and Latin letters count. References and predictions both go through `to_arabic_digits()` (P6) before scoring, so dev answers are written like the test answers |
 | CER | Total character edits ÷ total reference characters, over the whole set; spaces and line breaks count |
 | WER | Total word edits ÷ total reference words, over the whole set (words split on any whitespace) |
@@ -281,7 +282,7 @@ The predictor can load any model from this folder alone.
 | Speed | Edit distance is computed with a fast library, because each dev row is about 2,000 characters |
 | Reporting | All three, as decimals with 4 places |
 | Official results | Only from the **full dev split** (2,901 rows after cleaning, from the 3,000 frozen dev IDs). `dev_small` numbers are labelled as such |
-| Test-like dev score (diagnostic) | `scripts/score_test_like.py` also scores the dev rows that could occur in the test per the Project FAQ (no Latin word in the answer, no Arabic script in the Franco, no number written as words: 2,280 of 2,901 rows). Reported **next to** the official score, never instead of it |
+| Test-like dev score (diagnostic) | `scripts/score_test_like.py` also scores the dev rows that could occur in the test per the Project FAQ (no Latin word in the answer, no Arabic letter in the Franco, no number written as words: 2,298 of 2,901 rows), plus the 1,952 rows that P7 did not change. It rejects files with other IDs, other references or raw-Franco input. Reported **next to** the official score, never instead of it |
 | Diagnostic CER (error analysis only) | Error analysis **MAY** also report CER after normalizing both sides (ى→ي, أإآ→ا, diacritics removed), to show how much error comes from spelling variants. It is never used to pick models or reported as the main score |
 
 ### 8.2 Run names
@@ -367,6 +368,7 @@ Saved to `experiments/results/<run_name>.json`:
 | 2026-12-09 | Course notes on preprocessing. §4: new rules P5 (emoji removed, both sides), P6 (Arabic-side digits → Arabic-Indic; 66.6% of targets used `0-9`; model outputs pass through `to_arabic_digits()`), P7 (copied foreign words removed from both sides: 7.16M word pairs in 189k rows; rows whose Franco is over 20% Arabic script dropped: 18,446 rows); P4 no longer says "no emoji removal". §3.4: training pieces still holding a foreign word (150,935) or a Franco number written as Arabic words (31,308) are dropped. §3.2: split ID files unchanged, rows files rebuilt from them; dev 3,000 → 2,901 rows, dev_small 200 → 188. §2: chunk pool 6.52M / 926M characters. §8.1 / §10: references and predictions use Arabic-Indic digits | Member 1 | *pending: M2, M3, M4* |
 | 2026-12-13 | Project FAQ Q5/Q6. §4 P6: `to_arabic_digits()` also maps `,` `?` `;` `%` to `،` `؟` `؛` `٪` (digit commas included; decimal dot and quotes unchanged). §8.1: `metrics.py` applies it to references as well as predictions. Training data unchanged (`clean_egyptian` still converts digits only). On dev, `%` is in 11% of answers and a comma inside a number in 6%; effect on M1 dev CER about 0.0002 | Member 1 | *pending: M2, M3, M4* |
 | 2026-12-13 | §8.1: test-like dev score added as a diagnostic (`noise.faq_exclusion_reason`, `scripts/score_test_like.py`); full dev stays official | Member 1 | *pending: M2, M3, M4* |
+| 2026-12-13 | §3.3 / §8.1 (review of Member 1's work): dev predictions use `Franco_clean` as input, not the raw `Franco` (949 dev rows differed, so models saw copied words that their references no longer had). M1 full dev 0.1296 → 0.1221 CER with the same model. All dev scores made from raw `Franco` must be re-run before comparing models | Member 1 | *pending: M2, M3, M4* |
 
 ---
 

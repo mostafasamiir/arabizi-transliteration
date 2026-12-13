@@ -39,11 +39,11 @@ made only of digits can be an Arabizi *word*. `72` = **حق** (7 = ح, 2 = ق),
 e.g. ID 95 `lyh 72 fiha` / `ليه حق فيها`, is wrongly treated as a number.
 It costs a few hundred correct training sentences at most.
 
-## C. Left out of the TEST-LIKE dev score only (diagnostic; the official score uses all 2,901 dev rows)
+## C. Left out of the TEST-LIKE dev score only (diagnostic; the official score uses all 2,901 dev rows; 2,298 kept)
 
 | What | Dev rows | FAQ | Example |
 | :-- | --: | :-- | :-- |
-| Arabic script still in the Franco (broken words) | 308 | Q2 | ID 6530: `fترات` |
+| An Arabic letter still in the Franco (broken words; Arabic punctuation alone doesn't count) | 290 | Q2 | ID 6530: `fترات` |
 | A Latin word still in the answer | 246 | Q1 | ID 4190: `P-٣٩`, `B-١` |
 | A Franco number written as words | 67 | Q5 | ID 11475 |
 

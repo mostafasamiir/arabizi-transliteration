@@ -58,10 +58,17 @@ def _read_dev(data_dir: Path, split: str) -> tuple[list[int], list[str], list[st
     ids: list[int] = []
     franco: list[str] = []
     references: list[str] = []
+    # The model reads Franco_clean, NOT the raw Franco column (INTERFACES §8.1).
+    # The clean stage removed copied foreign words (P7) from Franco_clean AND
+    # from Egyptian together; the raw column still has them, so predicting
+    # from it gives the model words its reference no longer contains (949 of
+    # 2,901 dev rows). The hidden test set comes with those words already
+    # removed (course notes 2-3, FAQ Q1-Q2), so Franco_clean is the input that
+    # looks like the test. Franco_clean is stable under clean_franco().
     for i in range(source.num_row_groups):
-        group = source.read_row_group(i, columns=["ID", "Franco", "Egyptian"])
+        group = source.read_row_group(i, columns=["ID", "Franco_clean", "Egyptian"])
         ids.extend(group["ID"].to_pylist())
-        franco.extend(group["Franco"].to_pylist())
+        franco.extend(group["Franco_clean"].to_pylist())
         references.extend(group["Egyptian"].to_pylist())
     ids_path = data_dir / "splits" / f"{split}_ids.txt"
     if not ids_path.is_file():
