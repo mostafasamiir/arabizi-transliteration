@@ -209,20 +209,31 @@ def count_word_pairs(chunks: Iterable[Tuple[str, str]], lower: bool = True,
     if alignment not in ALIGNMENTS:
         raise ValueError(f"alignment must be one of {ALIGNMENTS}, got {alignment!r}")
     counts: Counter = Counter()
+    for seq in aligned_sequences(chunks, lower, alignment, attached):
+        for f, a in seq:
+            if f and a:
+                counts[(f, a)] += 1
+    return counts
 
-    def add(f: str, a: str) -> None:
+
+def aligned_sequences(chunks: Iterable[Tuple[str, str]], lower: bool = True,
+                      alignment: str = "equal", attached: "Counter | None" = None):
+    """
+    Yield, per aligned chunk, its list of (franco core, arabic core) pairs in
+    order (cores may be "" for punctuation-only tokens). Shared by the
+    dictionary counts and the context counts, so both see the same pairs.
+    """
+    if alignment not in ALIGNMENTS:
+        raise ValueError(f"alignment must be one of {ALIGNMENTS}, got {alignment!r}")
+
+    def cores(f: str, a: str) -> Tuple[str, str]:
         f_core = split_token(f)[1]
-        if lower:
-            f_core = f_core.lower()
-        a_core = split_target_token(a)[1]
-        if f_core and a_core:
-            counts[(f_core, a_core)] += 1
+        return (f_core.lower() if lower else f_core), split_target_token(a)[1]
 
     for fr, ar in chunks:
         fw, aw = fr.split(), ar.split()
         if len(fw) == len(aw):
-            for f, a in zip(fw, aw):
-                add(f, a)
+            yield [cores(f, a) for f, a in zip(fw, aw)]
             continue
         if alignment != "prefix" or len(fw) < len(aw):
             continue
@@ -237,13 +248,46 @@ def count_word_pairs(chunks: Iterable[Tuple[str, str]], lower: bool = True,
                     pairs = None
                     break
                 a = rest
-            pairs.append((f, a))
-        for f, a in pairs or []:
-            add(f, a)
-        if pairs and attached is not None:
-            # Each standalone prefix word that really attached in this chunk.
-            attached.update(w.lower() for k, w in enumerate(fw[:-1]) if w.lower() in PREFIX_WORDS)
-    return counts
+            pairs.append(cores(f, a))
+        if pairs:
+            if attached is not None:
+                # Each standalone prefix word that really attached in this chunk.
+                attached.update(w.lower() for w in fw[:-1] if w.lower() in PREFIX_WORDS)
+            yield pairs
+
+
+def _neighbours(words: Sequence[str], k: int) -> Tuple[str, str]:
+    """Previous and next Franco word of position k, skipping standalone prefix words."""
+    i = k - 1
+    while i >= 0 and words[i].lower() in PREFIX_WORDS:
+        i -= 1
+    j = k + 1
+    while j < len(words) and words[j].lower() in PREFIX_WORDS:
+        j += 1
+    return (words[i] if i >= 0 else "<s>"), (words[j] if j < len(words) else "</s>")
+
+
+def count_context(chunks: Iterable[Tuple[str, str]], words: set, lower: bool = True,
+                  alignment: str = "equal") -> "Tuple[Counter, Counter]":
+    """
+    For the given (ambiguous) Franco words: counts of (previous word, word,
+    arabic) and (word, next word, arabic) over the aligned chunks.
+
+    >>> before, after = count_context([("ba3d el nas", "بعض الناس"), ("ba3d kda", "بعد كدا")],
+    ...                               {"ba3d"}, alignment="prefix")
+    >>> after[("ba3d", "nas", "بعض")], after[("ba3d", "kda", "بعد")]
+    (1, 1)
+    """
+    before: Counter = Counter()
+    after: Counter = Counter()
+    for seq in aligned_sequences(chunks, lower, alignment):
+        franco = [f for f, _ in seq]
+        for k, (f, a) in enumerate(seq):
+            if f in words and a:
+                p, n = _neighbours(franco, k)
+                before[(p, f, a)] += 1
+                after[(f, n, a)] += 1
+    return before, after
 
 
 class NgramBaseline:
@@ -263,6 +307,16 @@ class NgramBaseline:
         self.config = config
         self.dictionary: Dict[str, str] = {}
         self.attach_words: List[str] = []         # learned in fit() (prefix alignment)
+        # Context rules (dictionary.context): for an ambiguous Franco word, the
+        # Arabic spelling chosen when a given previous / next Franco word is
+        # around. Key "<" + prev + TAB + word or ">" + word + TAB + next,
+        # value [arabic, share]. Only rules that change the dictionary's
+        # answer are kept.
+        self.context_rules: Dict[str, list] = {}
+        c_cfg = config.get("dictionary", {})
+        self.use_context = bool(c_cfg.get("context", False))
+        self.context_min_count = int(c_cfg.get("context_min_count", 5))
+        self.context_min_share = float(c_cfg.get("context_min_share", 0.6))
         # Lowercasing ablation (INTERFACES.md §4): by default Franco words are
         # looked up lowercased ("Ana" and "ana" share one entry);
         # case_sensitive keeps them apart. F1 always works on lowercase letters.
@@ -291,9 +345,12 @@ class NgramBaseline:
 
     # ------------------------------------------------------------------ fit
 
-    def fit(self, chunks: Iterable[Tuple[str, str]]) -> dict:
+    def fit(self, chunks: Iterable[Tuple[str, str]],
+            context_chunks: "Iterable[Tuple[str, str]] | None" = None) -> dict:
         """
         Build the dictionary and the F1 table from (Franco, Arabic) chunks.
+        With dictionary.context on, context_chunks (a second pass over the same
+        chunks) teaches the context rules for ambiguous words.
         Returns counts for the run report.
         """
         attached: Counter = Counter()
@@ -328,6 +385,13 @@ class NgramBaseline:
                     and _ARABIC_WORD.match(a)):
                 ngram_pairs.append((f, a, n))
 
+        self.context_rules = {}
+        if self.use_context:
+            if context_chunks is None:
+                raise ValueError("dictionary.context is on: fit() needs context_chunks, a second pass "
+                                 "over the same chunks (see scripts/baseline.py), or turn context off")
+            self.context_rules = self._learn_context(by_franco, context_chunks)
+
         ngram_pairs.sort(key=lambda x: -x[2])
         n_pairs = self.config.get("char_ngrams", {}).get("train_pairs", 60000)
         self.mapper.fit(ngram_pairs[:n_pairs])
@@ -335,11 +399,30 @@ class NgramBaseline:
             "word_pairs_counted": sum(counts.values()),
             "distinct_franco_words": len(by_franco),
             "dictionary_size": len(self.dictionary),
+            "context_rules": len(self.context_rules),
             "ngram_training_pairs": min(n_pairs, len(ngram_pairs)),
             "ngram_table_size": len(self.mapper.table),
         }
 
     # -------------------------------------------------------------- predict
+
+    def _line_keys(self, tokens: Sequence[str]) -> List[str]:
+        """Dictionary keys of a line's tokens (computed once per line)."""
+        return [(c if self.case_sensitive else c.lower()) for c in (split_token(t)[1] for t in tokens)]
+
+    def _in_context(self, words: Sequence[str], k: int, token: str, out: str) -> str:
+        """Re-translate token k if a context rule picks another dictionary spelling."""
+        key = words[k]
+        # Numbers keep their value (translate_word copies them); context rules
+        # never touch them, whatever the training data paired them with.
+        if not key or _NUMBER.match(key) or key not in self.dictionary or len(self.hyphen_parts(token)) > 1:
+            return out
+        lead, _, trail = split_token(token)
+        prev, nxt = _neighbours(words, k)
+        choice = self.context_choice(key, prev, nxt)
+        if choice is None:
+            return out
+        return map_punct(lead) + choice + self._trail(choice, trail)
 
     def translate_word(self, token: str) -> str:
         """One whitespace-separated Franco token → Arabic."""
@@ -422,6 +505,39 @@ class NgramBaseline:
         group = self.join_words(words)
         return map_punct(lead) + group + self._trail(group, trail)
 
+    def _learn_context(self, by_franco: "Dict[str, Counter]", chunks) -> Dict[str, list]:
+        """Rules for words whose runner-up spelling has at least 15% of 20+ occurrences."""
+        ambiguous = set()
+        for f, options in by_franco.items():
+            total = sum(options.values())
+            top = options.most_common(2)
+            if (f in self.dictionary and not _NUMBER.match(f) and total >= 20 and len(top) > 1
+                    and top[1][1] / total >= 0.15):
+                ambiguous.add(f)
+        before, after = count_context(chunks, ambiguous, lower=not self.case_sensitive,
+                                      alignment=self.alignment)
+        rules: Dict[str, list] = {}
+        for side, counts in (("<", before), (">", after)):
+            grouped: Dict[Tuple[str, str], Counter] = defaultdict(Counter)
+            for (x, y, a), n in counts.items():
+                grouped[(x, y)][a] += n
+            for (x, y), options in grouped.items():
+                total = sum(options.values())
+                a, n = options.most_common(1)[0]
+                word = y if side == "<" else x
+                if total >= self.context_min_count and n / total >= self.context_min_share \
+                        and a != self.dictionary.get(word):
+                    rules[f"{side}{x}\t{y}"] = [a, n / total]          # full precision
+        return rules
+
+    def context_choice(self, word: str, prev: str, nxt: str) -> "str | None":
+        """The Arabic spelling the context rules pick for word, or None."""
+        found = [r for r in (self.context_rules.get(f"<{prev}\t{word}"),
+                             self.context_rules.get(f">{word}\t{nxt}")) if r]
+        if not found:
+            return None
+        return max(found, key=lambda r: r[1])[0]
+
     @staticmethod
     def _attach(prefix: str, out: str) -> str:
         """Put an Arabic prefix on a translated word, after any opening punctuation."""
@@ -446,6 +562,7 @@ class NgramBaseline:
             for line in clean_franco(row).split("\n"):
                 words = []
                 tokens = line.split(" ") if line else []
+                keys = self._line_keys(tokens) if (self.context_rules and self.use_context) else None
                 prefix = ""
                 for k, token in enumerate(tokens):
                     if (token.lower() in self.attach_words and k + 1 < len(tokens)
@@ -455,6 +572,8 @@ class NgramBaseline:
                         prefix = join_prefix(prefix, PREFIX_WORDS[token.lower()])
                         continue
                     out = self.translate_token(token, cache)
+                    if self.context_rules and self.use_context:
+                        out = self._in_context(keys, k, token, out)
                     if prefix:
                         out = self._attach(prefix, out)
                         prefix = ""
@@ -493,7 +612,7 @@ class NgramBaseline:
         folder = Path(folder)
         folder.mkdir(parents=True, exist_ok=True)
         weights = {"dictionary": self.dictionary, "char_ngrams": self.mapper.to_dict(),
-                   "attach_words": self.attach_words}
+                   "attach_words": self.attach_words, "context_rules": self.context_rules}
         (folder / "weights.json").write_text(json.dumps(weights, ensure_ascii=False), encoding="utf-8")
         (folder / "config.yaml").write_text(
             yaml.safe_dump(self.config, allow_unicode=True, sort_keys=False), encoding="utf-8")
@@ -506,5 +625,6 @@ class NgramBaseline:
         weights = json.loads((folder / "weights.json").read_text(encoding="utf-8"))
         model.dictionary = weights["dictionary"]
         model.attach_words = weights.get("attach_words", [])
+        model.context_rules = weights.get("context_rules", {})
         model.mapper = CharNgramMapper.from_dict(weights["char_ngrams"])
         return model

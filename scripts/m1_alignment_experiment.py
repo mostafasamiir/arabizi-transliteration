@@ -56,7 +56,9 @@ def main() -> int:
     results, per_row = {}, {}
     for alignment in ALIGNMENTS:
         started = time.time()
-        run_cfg = {**cfg, "dictionary": {**cfg.get("dictionary", {}), "alignment": alignment}}
+        # Frozen to the setup this experiment was run with: no context rules
+        # (docs/m1_context.md came later and is chosen separately).
+        run_cfg = {**cfg, "dictionary": {**cfg.get("dictionary", {}), "alignment": alignment, "context": False}}
         model = NgramBaseline(run_cfg)
         stats = model.fit(chunks_without(data / "chunks_train.parquet", excluded))
         hyp = model.predict(src)
