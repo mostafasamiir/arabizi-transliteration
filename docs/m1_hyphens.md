@@ -16,9 +16,16 @@ shared cleaning and the neural models are unchanged):
 | `split` | `el` + `xyz`, each translated; the prefix joiner attaches `ال` |
 | `auto` | the dictionary's whole word if it knows `el-xyz`, otherwise `split` |
 
-A token is only split when **every part contains a Latin letter**, so numbers,
-dates, ranges and codes (`10-12`, `2020-2021`, `COVID-19`) are never touched.
-Punctuation stays on the outer parts.
+**Never split:**
+- numbers, dates and ranges: a part without a Latin letter (`10-12`, `2020-2021`, `COVID-19`);
+- spelled-out letters: every part one character (`k-t-b`, which the answer
+  writes `ك-ت-ب`; split, its last letter `ب` would attach to the next word);
+- codes: a part mixing capitals and digits (`HLA-B27`, `B2-B3`);
+- all-capital tokens (`HLA-DR`).
+
+The split parts are translated and joined **as one group** (so `el` becomes an
+attached `ال` inside it), and only then is the token's own punctuation put
+back: `"el-fanoos` → `"الفانوس`, `(el-rabetet` → `(الرابطة`.
 
 ## Choosing the mode on held-out training rows (not dev)
 
@@ -34,20 +41,20 @@ Punctuation stays on the outer parts.
 | Mode | CER | WER | Rows better | Rows worse |
 | :-- | --: | --: | --: | --: |
 | keep | 0.0676 | 0.1773 | — | — |
-| split | 0.0667 | 0.1799 | 443 | 343 |
-| **auto** | **0.0657** | **0.1756** | **629** | **63** |
+| split | 0.0667 | 0.1795 | 441 | 339 |
+| **auto** | **0.0657** | **0.1755** | **622** | **63** |
 
 `split` lowers CER but raises WER and worsens almost as many rows as it
 improves: it breaks words that M1 already knew whole. `auto` keeps those and
-only splits unknown words, so it wins on CER, WER and rows (10 improved for
-every 1 made worse). **`auto` is the default.**
+only splits unknown words, so it wins on CER, WER and rows (about 10 improved
+for every 1 made worse). **`auto` is the default.**
 
 ## Confirmation on dev (once, after choosing)
 
 | M1 (full pool) | Full dev CER / WER | Matched structure |
 | :-- | --: | --: |
 | keep | 0.1216 / 0.2419 | 0.0668 |
-| **auto** | **0.1193 / 0.2395** | **0.0652** |
+| **auto** | **0.1193 / 0.2394** | **0.0652** |
 
 The tuning-subset dictionary gains more (0.1585 → 0.1527 CER), because it
 knows fewer whole hyphenated words.

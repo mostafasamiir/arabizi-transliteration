@@ -11,17 +11,17 @@
    "rows_worse_than_keep": 0
   },
   "split": {
-   "cer": 0.06671,
-   "wer": 0.17988,
-   "char_errors": 325636,
-   "rows_better_than_keep": 443,
-   "rows_worse_than_keep": 343
+   "cer": 0.06667,
+   "wer": 0.17947,
+   "char_errors": 325462,
+   "rows_better_than_keep": 441,
+   "rows_worse_than_keep": 339
   },
   "auto": {
-   "cer": 0.06568,
-   "wer": 0.17555,
-   "char_errors": 320623,
-   "rows_better_than_keep": 629,
+   "cer": 0.06569,
+   "wer": 0.17551,
+   "char_errors": 320632,
+   "rows_better_than_keep": 622,
    "rows_worse_than_keep": 63
   }
  },

@@ -19,8 +19,8 @@ lookup, word-final tanween kept, hyphens `auto`. Re-run on 2026-12-13; same resu
 
 | Training data | Case kept | Lowercased | Lowercasing gain |
 | :-- | --: | --: | --: |
-| Tuning subset (200,000 chunks) | CER 0.1541 · WER 0.3387 | CER 0.1527 · WER 0.3338 | **0.0014** CER |
-| Full pool (6.52M chunks) | CER 0.1200 · WER 0.2416 | CER 0.1193 · WER 0.2395 | **0.0007** CER |
+| Tuning subset (200,000 chunks) | CER 0.1541 · WER 0.3385 | CER 0.1527 · WER 0.3336 | **0.0014** CER |
+| Full pool (6.52M chunks) | CER 0.1200 · WER 0.2414 | CER 0.1193 · WER 0.2394 | **0.0007** CER |
 | Matched structure, tuning data | 0.0997 | 0.0984 | 0.0013 |
 | Matched structure, full pool | 0.0657 | 0.0652 | 0.0005 |
 

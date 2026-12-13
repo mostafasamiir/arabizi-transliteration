@@ -205,7 +205,7 @@ def test_m1_hyphen_modes():
     assert m.hyphen_parts("el-kalam,") == ["el-kalam,"]
     # split: each part is a word; punctuation stays on the outer parts; prefix joiner attaches ال
     m.hyphens = "split"
-    assert m.hyphen_parts("(el-kalam,") == ["(el", "kalam,"]
+    assert m.hyphen_parts("(el-kalam,") == ["el", "kalam"]          # bare parts; punctuation goes around the group
     assert m.predict(["el-kalam"])[0] == "الكلام"
     assert m.hyphen_parts("el-sisi") == ["el", "sisi"]
     # auto: the dictionary's whole word wins, unknown words are split
@@ -219,3 +219,22 @@ def test_m1_hyphen_modes():
             assert m.hyphen_parts(token) == [token]
     with pytest.raises(ValueError):
         NgramBaseline({"output": {"hyphens": "maybe"}})
+
+
+
+def test_m1_hyphen_group_keeps_prefix_attachment_and_protects_letters_and_codes():
+    m = _model()
+    m.hyphens = "auto"
+    m.dictionary.update({"fanoos": "فانوس", "rabetet": "رابطة", "lel": "للكتابة"[:2], "k": "ك", "t": "ت", "b": "ب"})
+    # Opening punctuation no longer blocks the prefix joiner (dev 87485, 208112, 241306)
+    assert m.predict(['"el-fanoos'])[0] == '"الفانوس'
+    assert m.predict(["(el-rabetet"])[0] == "(الرابطة"
+    assert m.predict(['"el-fanoos"'])[0] == '"الفانوس"'
+    # Spelled-out letters stay one token, so the last letter can't attach to the next word (dev 19222)
+    assert m.hyphen_parts("k-t-b") == ["k-t-b"]
+    assert "ب ل" not in m.predict(["k-t-b lel"])[0].replace("-", " ")
+    # Codes and all-capital tokens are never split
+    for token in ("HLA-B27", "B2-B3", "HLA-DR"):
+        assert m.hyphen_parts(token) == [token]
+    # A capitalised Arabizi word is still split
+    assert m.hyphen_parts("El-kalam") == ["El", "kalam"]

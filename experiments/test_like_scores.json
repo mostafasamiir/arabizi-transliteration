@@ -11,22 +11,22 @@
       "full_dev": {
         "rows": 2901,
         "cer": 0.12,
-        "wer": 0.2416
+        "wer": 0.2414
       },
       "test_like": {
         "rows": 2227,
         "cer": 0.095,
-        "wer": 0.2126
+        "wer": 0.2125
       },
       "untouched_by_p7": {
         "rows": 1952,
         "cer": 0.1033,
-        "wer": 0.2173
+        "wer": 0.2172
       },
       "matched_structure": {
         "rows": 1713,
         "cer": 0.0657,
-        "wer": 0.1764
+        "wer": 0.1763
       }
     },
     {
@@ -35,12 +35,12 @@
       "full_dev": {
         "rows": 2901,
         "cer": 0.1193,
-        "wer": 0.2395
+        "wer": 0.2394
       },
       "test_like": {
         "rows": 2227,
         "cer": 0.0944,
-        "wer": 0.211
+        "wer": 0.2109
       },
       "untouched_by_p7": {
         "rows": 1952,
@@ -50,7 +50,7 @@
       "matched_structure": {
         "rows": 1713,
         "cer": 0.0652,
-        "wer": 0.1748
+        "wer": 0.1747
       }
     },
     {
@@ -59,22 +59,22 @@
       "full_dev": {
         "rows": 2901,
         "cer": 0.1541,
-        "wer": 0.3387
+        "wer": 0.3385
       },
       "test_like": {
         "rows": 2227,
         "cer": 0.1289,
-        "wer": 0.3096
+        "wer": 0.3093
       },
       "untouched_by_p7": {
         "rows": 1952,
         "cer": 0.1364,
-        "wer": 0.3123
+        "wer": 0.3121
       },
       "matched_structure": {
         "rows": 1713,
         "cer": 0.0997,
-        "wer": 0.2746
+        "wer": 0.2744
       }
     },
     {
@@ -83,22 +83,22 @@
       "full_dev": {
         "rows": 2901,
         "cer": 0.1527,
-        "wer": 0.3338
+        "wer": 0.3336
       },
       "test_like": {
         "rows": 2227,
         "cer": 0.1275,
-        "wer": 0.3047
+        "wer": 0.3045
       },
       "untouched_by_p7": {
         "rows": 1952,
         "cer": 0.135,
-        "wer": 0.3076
+        "wer": 0.3074
       },
       "matched_structure": {
         "rows": 1713,
         "cer": 0.0984,
-        "wer": 0.27
+        "wer": 0.2699
       }
     }
   ]
