@@ -176,3 +176,22 @@ def test_split_join_round_trip_after_copy_removal():
     fr, _, _ = remove_copied_words("ana في gay.\n\nDNA. tamam", "أنا في جاي. DNA. تمام")
     plan = split_row(fr, max_chars=10)
     assert join_row(plan, [c.text for c in plan.chunks]) == fr
+
+
+def test_output_formatting_follows_the_faq_symbols():
+    # Project FAQ Q5/Q6: , ? ; % in Arabic form, also inside numbers; dot and quotes stay.
+    comma, qmark, semi, pct = chr(0x060C), chr(0x061F), chr(0x061B), chr(0x066A)
+    assert to_arabic_digits("1,250,000") == AR[1] + comma + AR[2] + AR[5] + AR[0] + comma + AR[0] * 3
+    assert to_arabic_digits("3.75") == AR[3] + "." + AR[7] + AR[5]
+    assert to_arabic_digits("50%") == AR[5] + AR[0] + pct
+    assert to_arabic_digits("fein? ah; tab") == "fein" + qmark + " ah" + semi + " tab"
+    assert to_arabic_digits("\"x\" 'y'") == "\"x\" 'y'"
+    # The data pipeline still converts digits only (training data unchanged).
+    assert clean_egyptian("50%") == AR[5] + AR[0] + "%"
+
+
+def test_metrics_format_dev_answers_like_the_test():
+    from src.evaluation.metrics import corpus_metrics
+    # A dev answer written with % and a correct prediction with the Arabic sign match.
+    m = corpus_metrics(["نسبة 50%"], ["نسبة " + AR[5] + AR[0] + chr(0x066A)])
+    assert m["cer"] == 0.0 and m["exact_matches"] == 1

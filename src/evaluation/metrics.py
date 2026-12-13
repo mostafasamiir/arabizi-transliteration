@@ -1,9 +1,10 @@
 """Official corpus-level CER, WER, and exact-match metrics (INTERFACES §8.1).
 
 Lecture 10, p. 11 motivates sequence outputs; edit-distance scoring is a
-project-specific extension. References receive P3 whitespace cleanup;
-predictions also receive required P6 Arabic-digit formatting before P3. No
-Arabic spelling, casing, punctuation, or diacritic normalization is applied.
+project-specific extension. References and predictions both receive P6
+formatting (Arabic-Indic digits; , ? ; % in Arabic form, as in the test
+answers) and then P3 whitespace cleanup. No Arabic spelling, casing, other
+punctuation, or diacritic normalization is applied.
 """
 
 from __future__ import annotations
@@ -74,7 +75,10 @@ def corpus_metrics(
     ratio is ``None`` and its numerator/denominator remain available.
     """
     _validate_pairs(references, predictions, reference_ids, prediction_ids)
-    refs = [clean_metric_text(x) for x in references]
+    # The dev answers get the same P6 formatting as predictions, so they are
+    # written like the test answers (Project FAQ Q5/Q6: , ? ; % in Arabic
+    # form). Their digits are already Arabic-Indic, so only symbols change.
+    refs = [clean_metric_text(to_arabic_digits(x)) for x in references]
     hyps = [clean_metric_text(to_arabic_digits(x)) for x in predictions]
     char_errors = sum(edit_distance(r, h) for r, h in zip(refs, hyps))
     char_total = sum(map(len, refs))
