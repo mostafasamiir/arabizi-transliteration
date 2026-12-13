@@ -445,3 +445,19 @@ def test_digit_words_protect_units_and_nearby_numbers():
     assert m.predict(["3ndk 72 kg"])[0] == "عندك " + ar("72") + " كجم"
     assert m.predict(["3ndk 72 geneh"])[0] == "عندك " + ar("72") + " جنيه"
     assert m.predict(["216 = 3 fe 72"])[0].endswith(ar("72"))                 # another number nearby
+
+
+def test_number_followers_pool_spelling_variants():
+    # kg and kilo each follow a number only 12 times (< 20), but share a translation:
+    # together 24 of 24, so their shared translation qualifies.
+    cfg = {"dictionary": {"min_count": 1, "min_share": 0.3, "alignment": "prefix", "digit_words": True,
+                          "digit_words_min_count": 50},
+           "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10}}
+    ar = lambda s: "".join(chr(0x0660 + int(c)) for c in s)
+    rows = ([(f"{n} kg", ar(str(n)) + " كجم") for n in range(10, 22)]
+            + [(f"{n} kilo", ar(str(n)) + " كجم") for n in range(30, 42)])
+    m = NgramBaseline(cfg)
+    m.fit(rows)
+    m.fit_digit_words(rows)
+    assert m.dictionary["kg"] == m.dictionary["kilo"] == "كجم"
+    assert "كجم" in m.number_followers

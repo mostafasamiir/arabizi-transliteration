@@ -637,8 +637,15 @@ class NgramBaseline:
         # Words that usually come right after a number (units, currencies,
         # counted nouns): at least 30% of their 20+ occurrences. Keyed like
         # the contexts, so spelling variants share the evidence.
-        self.number_followers = {self._context_key(w) for w, n in after_number.items()
-                                 if seen[w] >= 20 and n / seen[w] >= 0.3}
+        # Spelling variants are pooled FIRST (kg and kilo both count for their
+        # shared translation), then the thresholds apply to the totals.
+        after_key, seen_key = Counter(), Counter()
+        for w, n in seen.items():
+            seen_key[self._context_key(w)] += n
+        for w, n in after_number.items():
+            after_key[self._context_key(w)] += n
+        self.number_followers = {k for k, n in after_key.items()
+                                 if seen_key[k] >= 20 and n / seen_key[k] >= 0.3}
         by_token: Dict[str, Counter] = defaultdict(Counter)
         for (d, r), n in readings.items():
             by_token[d][r] += n

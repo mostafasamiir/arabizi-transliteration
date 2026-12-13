@@ -38,9 +38,10 @@ where `72` = حق appears. So the evidence comes from the line-aligned training
      `216 = 3 fe 72` stays `٢١٦ = ٣ في ٧٢`);
    - **the next word usually follows numbers** → number. Learned from the
      training rows: words that come right after a real number (the Arabic
-     wrote digits) in at least 30% of their 20+ occurrences, about 430 words
-     (units, currencies, months, counted nouns: `kg`, `geneh`, `sa3a`), keyed
-     by dictionary translation.
+     wrote digits) in at least 30% of their 20+ occurrences, counted per
+     dictionary translation so spelling variants pool their evidence (`kg` and
+     `kilo` together); about 375 words (units, currencies, months, counted
+     nouns: `kg`, `geneh`, `sa3a`).
 5. **Which reading wins** (`digit_words_strategy`):
 
    | Strategy | Default | Reads the word when |
