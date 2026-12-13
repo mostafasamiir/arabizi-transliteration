@@ -282,7 +282,7 @@ The predictor can load any model from this folder alone.
 | Speed | Edit distance is computed with a fast library, because each dev row is about 2,000 characters |
 | Reporting | All three, as decimals with 4 places |
 | Official results | Only from the **full dev split** (2,901 rows after cleaning, from the 3,000 frozen dev IDs). `dev_small` numbers are labelled as such |
-| Test-like dev score (diagnostic) | `scripts/score_test_like.py` also scores the dev rows that could occur in the test per the Project FAQ (no Latin word in the answer, no Arabic letter in the Franco, every Franco number value present in the answer: 2,227 of 2,901 rows), plus the 1,952 rows that P7 did not change. It rejects files with other IDs, other references or raw-Franco input. Reported **next to** the official score, never instead of it |
+| Test-like dev score (diagnostic) | `scripts/score_test_like.py` also scores the dev rows that could occur in the test per the Project FAQ (no Latin word in the answer, no Arabic letter in the Franco, every Franco number value present in the answer: 2,227 of 2,901 rows), the **1,713 matched-structure rows** (TA: content corresponds line by line, blank lines match exactly; same blank-line pattern, no Arabic letter in the Franco, no Latin word in the answer; digit-only tokens allowed), and the 1,952 rows that P7 did not change; `--manifest` saves the row IDs of every view. It rejects files with other IDs, other references or raw-Franco input. Reported **next to** the official score, never instead of it |
 | Diagnostic CER (error analysis only) | Error analysis **MAY** also report CER after normalizing both sides (ى→ي, أإآ→ا, diacritics removed), to show how much error comes from spelling variants. It is never used to pick models or reported as the main score |
 
 ### 8.2 Run names
@@ -371,6 +371,7 @@ Saved to `experiments/results/<run_name>.json`:
 | 2026-12-13 | §8.1: test-like dev score added as a diagnostic (`noise.faq_exclusion_reason`, `scripts/score_test_like.py`); full dev stays official | Member 1 | *pending: M2, M3, M4* |
 | 2026-12-13 | §3.3 / §8.1 (review of Member 1's work): dev predictions use `Franco_clean` as input, not the raw `Franco` (949 dev rows differed, so models saw copied words that their references no longer had). M1 full dev 0.1296 → 0.1221 CER with the same model. All dev scores made from raw `Franco` must be re-run before comparing models | Member 1 | *pending: M2, M3, M4* |
 | 2026-12-13 | §8.1 / §8.3: the training callback (`DevSmallEvaluator`) also reads `Franco_clean` (59 of 188 dev_small rows differed); results files record `dev_input`, and the comparison ranks only `Franco_clean` runs. Test-like number check compares values (a second number on a line no longer hides a spelled-out one) | Member 1 | *pending: M2, M3, M4* |
+| 2026-12-13 | §8.1: matched-structure dev view (1,713 rows) added after the TA's answers (line-by-line content, exact blank lines, digit words exist); row-ID manifest per view | Member 1 | *pending: M2, M3, M4* |
 
 ---
 

@@ -42,7 +42,16 @@ from src.preprocessing.cleaner import clean_franco, to_arabic_digits
 
 # A token = leading punctuation + core + trailing punctuation. \w covers Latin
 # and Arabic letters and digits; the apostrophe is part of Arabizi words (3').
+# Franco tokens: anything that is not a word character or an apostrophe is
+# punctuation (3'ali keeps its apostrophe). A stray tanween on a Franco word
+# (3adaً) stays outside the core, so the word is still transliterated.
 _TOKEN = re.compile(r"^([^\w']*)(.*?)([^\w']*)$", re.S)
+# Arabic target tokens: combining marks (tanween, harakat, shadda,
+# superscript alef) are not \w in Python, so they are listed explicitly:
+# a word-final tanween belongs to the word (جداً), it is not punctuation.
+_MARKS = "\u064B-\u065F\u0670"
+_LEADING_MARKS = re.compile("[" + _MARKS + "]+")
+_TARGET_TOKEN = re.compile(r"^([^\w'" + _MARKS + r"]*)(.*?)([^\w'" + _MARKS + r"]*)$", re.S)
 _ARABIC_LETTER = re.compile(r"[؀-ۿ]")
 # What counts as a clean word on each side when learning the F1 table.
 _FRANCO_WORD = re.compile(r"^[a-z0-9']+$")
@@ -55,6 +64,17 @@ _NUMBER = re.compile(r"^\d+(?:[.,:/-]\d+)*%?$")
 _ARABIC_WORD = re.compile(r"^[ء-يً-ْ]+$")
 
 
+def _final_marks(word: str) -> str:
+    """The diacritics on a word's final letter (tanween before a final alef counts)."""
+    i = len(word)
+    while i > 0 and _LEADING_MARKS.fullmatch(word[i - 1]):
+        i -= 1
+    marks = word[i:]
+    if not marks and word[-1:] in ("\u0627", "\u0649") and len(word) >= 2 and word[-2] == "\u064b":
+        marks = "\u064b"
+    return marks
+
+
 def split_token(token: str) -> Tuple[str, str, str]:
     """
     Split a token into (leading punctuation, core, trailing punctuation).
@@ -65,9 +85,28 @@ def split_token(token: str) -> Tuple[str, str, str]:
     ('', "3'ali", ',')
     >>> split_token("...")
     ('...', '', '')
+
+    Used for Franco input: a stray tanween is not part of the core.
+
+    >>> split_token("3ada\u064b") == ("", "3ada", "\u064b")
+    True
     """
     lead, core, trail = _TOKEN.match(token).groups()
     if not core:  # only punctuation: keep it in one piece
+        return token, "", ""
+    return lead, core, trail
+
+
+def split_target_token(token: str) -> Tuple[str, str, str]:
+    """
+    Split an ARABIC target token; a word-final tanween or haraka stays in the
+    core (FAQ Q3: tashkeel is scored), so the dictionary learns "jdAF", not "jdA".
+
+    >>> split_target_token("\u062c\u062f\u0627\u064b.") == ("", "\u062c\u062f\u0627\u064b", ".")
+    True
+    """
+    lead, core, trail = _TARGET_TOKEN.match(token).groups()
+    if not core:
         return token, "", ""
     return lead, core, trail
 
@@ -95,7 +134,7 @@ def count_word_pairs(chunks: Iterable[Tuple[str, str]], lower: bool = True) -> C
             f_core = split_token(f)[1]
             if lower:
                 f_core = f_core.lower()
-            a_core = split_token(a)[1]
+            a_core = split_target_token(a)[1]
             if f_core and a_core:
                 counts[(f_core, a_core)] += 1
     return counts
@@ -185,6 +224,16 @@ class NgramBaseline:
             out = self.mapper.transliterate(core)
         else:
             out = self.mapper.transliterate_viterbi(core)
+        # A diacritic typed after the Franco word (tfseelaF) is kept for a word
+        # that lacks it (3adaF -> AdpF), but not added again when the word's
+        # FINAL letter already carries it (tfSylAF). Tanween fatha is also
+        # written on the letter before a final alef or alef maqsura (dA}mFA),
+        # so it counts as present there. Marks on earlier letters don't count
+        # (katab with fathas on k and t still gets the final fatha).
+        marks = _LEADING_MARKS.match(trail)
+        if marks and out:
+            kept = "".join(ch for ch in marks.group() if ch not in _final_marks(out))
+            trail = kept + trail[marks.end():]
         return map_punct(lead) + out + map_punct(trail)
 
     def predict(self, rows: Sequence[str]) -> List[str]:

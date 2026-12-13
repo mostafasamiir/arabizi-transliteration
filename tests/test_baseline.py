@@ -129,3 +129,69 @@ def test_m1_numbers_keep_their_value_even_with_a_wrong_dictionary():
     assert m.predict(["1,250,000"])[0] == digits("1") + chr(0x060C) + digits("250") + chr(0x060C) + digits("000")
     # An Arabizi word made of digits and an apostrophe still uses the dictionary.
     assert m.predict(["7'2"])[0] == "حق"
+
+
+def test_m1_keeps_word_final_tanween():
+    # Regression: split_token used to treat a final tanween as punctuation, so
+    # M1 learned and wrote "jdA" for "jdAF" (FAQ Q3: tashkeel is scored).
+    from src.models.ngram_baseline import split_target_token
+    gedan = "جدا" + chr(0x064B)
+    assert split_target_token(gedan + ".") == ("", gedan, ".")
+    assert split_target_token("«" + gedan + "»") == ("«", gedan, "»")
+    cfg = {"dictionary": {"min_count": 1, "min_share": 0.3},
+           "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10}}
+    m = NgramBaseline(cfg)
+    m.fit([("tamam gedan.", "تمام " + gedan + ".")] * 3 + [("kwayes gedan", "كويس " + gedan)] * 2)
+    assert m.dictionary["gedan"] == gedan
+    assert m.predict(["helw gedan."])[0].endswith(gedan + ".")
+    # The plain spelling is still learned where it is the frequent one.
+    m.fit([("gedan", "جدا")] * 5 + [("gedan", gedan)] * 2)
+    assert m.dictionary["gedan"] == "جدا"
+
+
+
+def test_m1_franco_word_with_stray_tanween_is_still_transliterated():
+    # Regression (dev IDs 126730, 298605): the Arabic-side mark handling must
+    # not reach Franco tokens, or "3adaF" looks like Arabic and is copied as is.
+    from src.models.ngram_baseline import split_token
+    tanween = chr(0x064B)
+    assert split_token("3ada" + tanween) == ("", "3ada", tanween)
+    assert split_token("m7alya" + tanween + "،") == ("", "m7alya", tanween + "،")
+    cfg = {"dictionary": {"min_count": 1, "min_share": 0.3},
+           "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10}}
+    m = NgramBaseline(cfg)
+    m.fit([("3ada", "عادة"), ("m7alya", "محلية")] * 3)
+    assert m.predict(["3ada" + tanween])[0] == "عادة" + tanween
+    assert m.predict(["m7alya" + tanween + "،"])[0] == "محلية" + tanween + "،"
+
+
+def test_m1_does_not_double_a_final_tanween():
+    # Training examples 877, 1356, 3737: the dictionary word already ends with
+    # tanween and the Franco token carries one too.
+    tanween = chr(0x064B)
+    cfg = {"dictionary": {"min_count": 1, "min_share": 0.3},
+           "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10}}
+    m = NgramBaseline(cfg)
+    words = {"tfseela": "تفصيلا", "a7yanan": "أحيانا", "mgana": "مجانا"}
+    m.fit([(f, a + tanween) for f, a in words.items()] * 3 + [("3ada", "عادة")] * 3)
+    for f, a in words.items():
+        assert m.predict([f + tanween])[0] == a + tanween
+        assert m.predict([f + tanween + "،"])[0] == a + tanween + "،"
+    assert m.predict(["3ada" + tanween])[0] == "عادة" + tanween          # still added when missing
+
+
+def test_m1_mark_dedup_handles_tanween_before_alef_and_other_marks():
+    tanween, shadda, fatha = chr(0x064B), chr(0x0651), chr(0x064E)
+    m = _model()
+    m.dictionary.update({"da2man": "دائم" + tanween + "ا", "7ass": "حس" + shadda})
+    assert m.predict(["da2man" + tanween])[0] == "دائم" + tanween + "ا"      # no second tanween
+    assert m.predict(["7ass" + fatha])[0] == "حس" + shadda + fatha            # a different mark is kept
+    assert m.predict(["7ass" + shadda])[0] == "حس" + shadda                   # the same mark is not doubled
+
+
+def test_m1_mark_dedup_looks_at_the_final_letter_only():
+    fatha = chr(0x064E)
+    m = _model()
+    katab = "ك" + fatha + "ت" + fatha + "ب"                  # fathas on earlier letters only
+    m.dictionary.update({"katab": katab})
+    assert m.predict(["katab" + fatha])[0] == katab + fatha

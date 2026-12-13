@@ -358,3 +358,38 @@ def faq_exclusion_reason(franco_clean: str, reference: str) -> Optional[str]:
         if numbers_missing(f, e):
             return TEST_LIKE_NUMBER
     return None
+
+
+# ---------------------------------------------------------------------------
+# Matched-structure dev rows (TA answers, 2026-12-13)
+# ---------------------------------------------------------------------------
+# The TA confirmed that in the test set the content corresponds line by line
+# and blank lines match exactly. Dev rows whose two sides have a different
+# line layout (often: the answer has text with no Franco counterpart) cannot
+# occur in the test. This view keeps the rows that could: same blank-line
+# pattern, no Arabic letter in the Franco, no Latin word in the answer.
+# Digit-only tokens are NOT checked here, because the TA confirmed they can
+# be Arabizi words (72 = haq).
+
+
+def line_mask(text: str) -> List[bool]:
+    """True for each line with content, False for each blank line (all kept)."""
+    return [bool(line.strip()) for line in text.split("\n")]
+
+
+def structure_matches(franco_clean: str, reference: str) -> bool:
+    """
+    Could this dev row occur in the test set, line layout included?
+
+    >>> structure_matches("ana\\n\\ngay", "أنا\\n\\nجاي")
+    True
+    >>> structure_matches("ana\\ngay", "أنا\\n\\nجاي")          # blank line only in the answer
+    False
+    >>> structure_matches("lyh 72 fiha", "ليه حق فيها")         # a digit word is allowed
+    True
+    >>> structure_matches("el DNA", "الـ DNA")
+    False
+    """
+    return (line_mask(franco_clean) == line_mask(reference)
+            and not ARABIC_WORD_LETTER.search(franco_clean)
+            and not LATIN_LETTER.search(reference))

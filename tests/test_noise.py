@@ -266,3 +266,38 @@ def test_number_check_handles_percent_and_decimals():
     assert faq_exclusion_reason("3.75", AR[3] + AR[7] + AR[5]) == TEST_LIKE_NUMBER
     assert faq_exclusion_reason("3.75", AR[3] + "." + AR[7] + AR[5]) is None
     assert faq_exclusion_reason("12:30 w 2024.", AR[1] + AR[2] + ":" + AR[3] + AR[0] + " و " + AR[2] + AR[0] + AR[2] + AR[4] + ".") is None
+
+
+def test_matched_structure_view(tmp_path):
+    import json
+    from src.preprocessing.noise import line_mask, structure_matches
+    assert line_mask("\na\n\nb\n") == [False, True, False, True, False]
+    assert structure_matches("ana\n\ngay", "أنا\n\nجاي")
+    assert not structure_matches("ana\ngay", "أنا\n\nجاي")
+    assert structure_matches("lyh 72 fiha", "ليه حق فيها")
+    import score_test_like
+    dev = tmp_path / "rows_dev.parquet"
+    pq.write_table(pa.Table.from_pydict({"ID": [1, 2], "Franco": ["ana\n\ngay", "a\nb"],
+                                         "Franco_clean": ["ana\n\ngay", "a\nb"],
+                                         "Egyptian": ["أنا\n\nجاي", "ا\n\nب"]}), dev)
+    d = score_test_like.load_dev(dev)
+    assert d["matched"] == [True, False]
+    score_test_like.write_manifest(d, tmp_path / "m.json")
+    m = json.loads((tmp_path / "m.json").read_text(encoding="utf-8"))
+    assert m["views"]["matched_structure"] == [1] and m["counts"]["full_dev"] == 2
+
+
+def test_manifest_is_checked_against_the_dev_data(tmp_path):
+    import score_test_like
+    dev = tmp_path / "rows_dev.parquet"
+    table = {"ID": [1, 2], "Franco": ["ana\n\ngay", "a\nb"], "Franco_clean": ["ana\n\ngay", "a\nb"],
+             "Egyptian": ["أنا\n\nجاي", "ا\n\nب"]}
+    pq.write_table(pa.Table.from_pydict(table), dev)
+    d = score_test_like.load_dev(dev)
+    m = tmp_path / "manifest.json"
+    score_test_like.write_manifest(d, m)
+    assert score_test_like.check_manifest(d, m) == []
+    changed = dict(table, Egyptian=["أنا\n\nجاي!", "ا\n\nب"])           # another data version
+    pq.write_table(pa.Table.from_pydict(changed), dev)
+    problems = score_test_like.check_manifest(score_test_like.load_dev(dev), m)
+    assert any("data version" in p for p in problems)
