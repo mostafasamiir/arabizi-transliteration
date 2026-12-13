@@ -1,0 +1,38 @@
+# Controlled F2 run config. Keep all settings aligned with bilstm_ctc.yaml;
+# the only experimental change is one-hot input features instead of embeddings.
+seed: 42
+data_dir: data
+output_dir: checkpoints
+paths:
+  chunks_train: processed/chunks_train.parquet
+  train_ids: splits/train_ids.txt
+  train_tune_chunk_ids: splits/train_tune_chunk_ids.txt
+  rows_dev: processed/rows_dev.parquet
+  rows_dev_small: processed/rows_dev_small.parquet
+  vocab_franco: processed/vocab_franco.json
+  vocab_arabic: processed/vocab_arabic.json
+
+model:
+  name: bilstm_ctc
+  feature: one_hot
+  embedding_dim: 128
+  hidden_size: 256
+  num_layers: 2
+  dropout: 0.2
+  repeat_factor: 2
+  infeasible_policy: error
+
+training:
+  batch_size: 64
+  learning_rate: 0.001
+  optimizer: adam
+  gradient_clip_norm: 1.0
+  max_steps: 120000
+  seed: 42
+
+vocabulary:
+  min_freq: 50
+
+evaluation:
+  batch_size: 64
+  decode: greedy

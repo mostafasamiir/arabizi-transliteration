@@ -44,7 +44,7 @@ The full scan of `dataset.csv` (`INTERFACES.md` §1) shaped this plan:
 
 ## 3. Detailed Tasks per Member
 
-### Member 1: Data Pipeline and Statistical Baseline
+### Member 1: Data Pipeline and Statistical Baseline (Mostafa Samir)
 
 | File | Task |
 | :--- | :--- |
@@ -67,7 +67,7 @@ The full scan of `dataset.csv` (`INTERFACES.md` §1) shaped this plan:
 
 ---
 
-### Member 2: Character Representations and BiLSTM + CTC
+### Member 2: Character Representations and BiLSTM + CTC (Adam Amr)
 
 | File | Task |
 | :--- | :--- |
@@ -90,7 +90,7 @@ The full scan of `dataset.csv` (`INTERFACES.md` §1) shaped this plan:
 
 ---
 
-### Member 3: Word-Level Features, Seq2Seq with Attention, Training Loop
+### Member 3: Word-Level Features, Seq2Seq with Attention, Training Loop (Ali Osama)
 
 | File | Task |
 | :--- | :--- |
@@ -113,7 +113,7 @@ The full scan of `dataset.csv` (`INTERFACES.md` §1) shaped this plan:
 
 ---
 
-### Member 4 (Ali Osama): Transformer, Inference Pipeline, Error Analysis, Demo
+### Member 4 : Transformer, Inference Pipeline, Error Analysis, Demo (Amira El Sayed)
 
 | File | Task |
 | :--- | :--- |

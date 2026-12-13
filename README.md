@@ -237,15 +237,17 @@ Project/
 2. Install the dependencies listed in `requirements.txt`.
 3. Data: attach the team's private Kaggle dataset (Parquet files), or put `dataset.csv` in `data/raw/` and run the preprocessing step. Data, checkpoints and submissions are **never committed to git** (see `.gitignore`).
 
-## 7. Usage (planned commands)
+## 7. Usage
+
+Kaggle step-by-step (training, resuming, evaluating): `docs/kaggle_training.md`. `predict.py` and the demo are not written yet.
 
 | Step | Command |
 | :--- | :--- |
 | Preprocess and split | `python scripts/preprocess.py --config configs/base.yaml` |
 | Build features | `python scripts/build_features.py --config configs/base.yaml` |
-| Train a model | `python scripts/train.py --config configs/<model>.yaml` |
-| Resume after a Kaggle cutoff | `python scripts/train.py --config configs/<model>.yaml --resume checkpoints/<run>` |
-| Evaluate on dev | `python scripts/evaluate.py --config configs/<model>.yaml --checkpoint checkpoints/<run>` |
+| Train a model | `python scripts/train.py --config configs/<model>.yaml --run-name <run> --train-data tune` (or `full`) |
+| Resume after a Kaggle cutoff | `python scripts/train.py --run-name <run> --resume` (or `--resume-from <previous output>/checkpoints/<run>`) |
+| Evaluate on dev | `python scripts/evaluate.py --config checkpoints/<run>/config.yaml --checkpoint checkpoints/<run> --split dev --run-name <run> ...` |
 | Compare all runs | `python scripts/compare_models.py` |
 | Predict the test set | `python scripts/predict.py --checkpoint checkpoints/best --input data/raw/test.csv --output submissions/` |
 | Run the demo | `python demo/app.py` |
