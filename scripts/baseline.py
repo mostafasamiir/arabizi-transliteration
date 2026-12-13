@@ -125,6 +125,7 @@ def main() -> int:
         "train_data": (f"train_tune subset ({used:,} chunks)" if tune_ids is not None
                        else f"{used:,} chunks of chunks_train (limit {cfg['data']['max_chunks']:,})"),
         "train_steps": 0,
+        "dev_input": "Franco_clean",                 # INTERFACES §8.1 dev input protocol
         **{k: v for k, v in scores.items() if k.startswith("dev_")},
         "train_time_min": round(build_min, 1),
         "checkpoint_path": str(ckpt).replace("\\", "/"),

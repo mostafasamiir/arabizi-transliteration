@@ -162,6 +162,7 @@ def main(argv: list[str] | None = None) -> int:
         "features": args.features,
         "train_data": args.train_data,
         "train_steps": args.train_steps,
+        "dev_input": "Franco_clean",                 # INTERFACES §8.1 dev input protocol
         "dev_cer": metrics["cer"],
         "dev_wer": metrics["wer"],
         "dev_exact_match": metrics["exact_match"],

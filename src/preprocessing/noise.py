@@ -27,6 +27,7 @@ Two tools, used in this order:
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
@@ -271,6 +272,32 @@ def noise_reason(franco_piece: str, egyptian_piece: str) -> Optional[str]:
     return None
 
 
+# Number values, for the test-like check: every Franco number must appear
+# with the same value in the answer, as often as in the Franco. Separators and
+# digit scripts are ignored ("1,250,000" = "\u0661\u060c\u0662..."), so "4 5" against
+# "\u0664 \u0648\u062e\u0645\u0633\u0629" (4, then five as a word) is caught.
+_ANSWER_NUMBER = re.compile(r"[0-9\u0660-\u0669\u06F0-\u06F9]+(?:[.,:/\-\u060C\u066B][0-9\u0660-\u0669\u06F0-\u06F9]+)*")
+_TO_ASCII_DIGIT = {**{0x0660 + d: str(d) for d in range(10)}, **{0x06F0 + d: str(d) for d in range(10)}}
+
+
+def _value(number: str) -> str:
+    return "".join(ch for ch in number.translate(_TO_ASCII_DIGIT) if ch.isdigit())
+
+
+def numbers_missing(franco: str, answer: str) -> "Counter":
+    """
+    Franco number values that the answer does not contain (with counts).
+
+    >>> sorted(numbers_missing("4 5", "\u0664 \u0648\u062e\u0645\u0633\u0629").elements())
+    ['5']
+    >>> numbers_missing("1,250,000 w 3.75", "\u0661\u060c\u0662\u0665\u0660\u060c\u0660\u0660\u0660 \u0648 \u0663.\u0667\u0665")
+    Counter()
+    """
+    fr = Counter(_value(m.group().strip(" ([.,!?;:)]")) for m in _NUMBER_TOKEN.finditer(franco))
+    ans = Counter(_value(m.group()) for m in _ANSWER_NUMBER.finditer(answer))
+    return fr - ans
+
+
 # ---------------------------------------------------------------------------
 # Test-like dev rows (Project FAQ, 2026-12-13)
 # ---------------------------------------------------------------------------
@@ -315,6 +342,6 @@ def faq_exclusion_reason(franco_clean: str, reference: str) -> Optional[str]:
     eg_lines = [l for l in reference.split("\n") if l.strip()]
     pairs = zip(fr_lines, eg_lines) if len(fr_lines) == len(eg_lines) else [(franco_clean, reference)]
     for f, e in pairs:
-        if _NUMBER_TOKEN.search(f) and not _ANY_DIGIT.search(e):
+        if numbers_missing(f, e):
             return TEST_LIKE_NUMBER
     return None
