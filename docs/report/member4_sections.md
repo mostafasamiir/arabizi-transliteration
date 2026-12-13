@@ -33,7 +33,8 @@ same scores (checked by a test) at a fraction of the cost.
 
 **Result.** One epoch over all 6.52M chunks (101,939 steps, 182 min): **CER 11.42%, WER 21.93%** on full dev.
 M4 beats the baseline clearly, is close to M2 on CER (11.22%) and better on WER (23.15%), and stays behind M3
-(10.55% / 19.04%). The `dev_small` CER had levelled off by the end (11.11% at step 100,000, 11.12% at the end).
+(10.55% / 19.04%). During training, `dev_small` CER fell from 17.9% (5,000 steps) to 12.3% (30,000), 11.5% (50,000) and
+11.1% (100,000); the last 50,000 steps gained only 0.4 points, so the model had levelled off.
 Likely reasons M4 does not beat M3 at the same one-epoch budget: Transformers usually need more data or more
 steps than LSTMs to reach their best, and M4 uses only F3, while M3 also gets F4 word features.
 
