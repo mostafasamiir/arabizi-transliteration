@@ -296,3 +296,26 @@ def test_learned_prefix_words_attach_at_prediction(tmp_path):
     assert m.predict(["fel"])[0] == "في"
     m.save(tmp_path / "ckpt")
     assert NgramBaseline.load(tmp_path / "ckpt").attach_words == m.attach_words
+
+
+def test_chained_standalone_prefixes_contract_and_case_insensitive_stats():
+    base = {"dictionary": {"min_count": 1, "min_share": 0.3, "alignment": "prefix"},
+            "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10},
+            "output": {"attach_prefixes": ["ال", "و"]}}
+    m = NgramBaseline(base)
+    m.fit([("w el nas", "والناس")] * 120 + [("l el bet", "للبيت")] * 120 + [("nas bet", "ناس بيت")] * 3)
+    assert {"w", "el", "l"} <= set(m.attach_words)
+    # l + al- contracts to ll- also when both are standalone words
+    assert m.predict(["l el nas"])[0] == "للناس"
+    assert m.predict(["w l el nas"])[0] == "وللناس"
+    assert m.predict(["l el bet"])[0] == "للبيت"
+    assert m.predict(["w el nas"])[0] == "والناس"
+    # Prefix statistics ignore case even when the dictionary keeps it:
+    # 120 attached "il" vs 200 standalone "Il"/"IL" -> not attached.
+    cased = {**base, "dictionary": {**base["dictionary"], "case_sensitive": True}}
+    chunks = ([("il hind kbera", "الهند كبيرة")] * 120
+              + [("Il", "إيل")] * 100 + [("IL", "إيل")] * 100)
+    for cfg in (base, cased):
+        mm = NgramBaseline(cfg)
+        mm.fit(chunks)
+        assert "il" not in mm.attach_words

@@ -19,10 +19,10 @@ lookup, word-final tanween kept, hyphens `auto`, prefix alignment. Re-run on 202
 
 | Training data | Case kept | Lowercased | Lowercasing gain |
 | :-- | --: | --: | --: |
-| Tuning subset (200,000 chunks) | CER 0.1366 · WER 0.2883 | CER 0.1352 · WER 0.2846 | **0.0014** CER |
-| Full pool (6.52M chunks) | CER 0.1125 · WER 0.2216 | CER 0.1120 · WER 0.2203 | **0.0005** CER |
-| Matched structure, tuning data | 0.0814 | 0.0803 | 0.0011 |
-| Matched structure, full pool | 0.0580 | 0.0577 | 0.0003 |
+| Tuning subset (200,000 chunks) | CER 0.1365 · WER 0.2880 | CER 0.1351 · WER 0.2843 | **0.0014** CER |
+| Full pool (6.52M chunks) | CER 0.1124 · WER 0.2213 | CER 0.1120 · WER 0.2199 | **0.0004** CER |
+| Matched structure, tuning data | 0.0814 | 0.0802 | 0.0012 |
+| Matched structure, full pool | 0.0579 | 0.0576 | 0.0003 |
 
 Run names: `m1_f1_2026-12-13_tune_cased`, `m1_f1_2026-12-13_tune_lower`,
 `m1_f1_2026-12-13_full_cased`, `m1_f1_2026-12-13_official` (lowercased, full
@@ -30,7 +30,7 @@ pool).
 
 **Reading.**
 - **Lowercasing helps M1, but by less than the 0.002 threshold.** On the
-  tuning data the gain is 0.0014. With 32× more data it shrinks to 0.0005:
+  tuning data the gain is 0.0014. With 32× more data it shrinks to 0.0004:
   more data means each cased spelling (`Ana`, `ANA`) is seen often enough on
   its own.
 - **Where the gain comes from.** With case kept, the dictionary has 1,738,202

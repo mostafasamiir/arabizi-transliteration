@@ -305,8 +305,10 @@ class NgramBaseline:
         # "fy al-", so the data decides) and at least 100 times.
         standalone: Counter = Counter()
         for (f, _), n in counts.items():
-            if f in PREFIX_WORDS:
-                standalone[f] += n
+            # lowercased like the attached counts, also when the dictionary
+            # itself keeps case (Il, IL and il are one prefix word)
+            if f.lower() in PREFIX_WORDS:
+                standalone[f.lower()] += n
         self.attach_words = sorted(w for w in PREFIX_WORDS
                                    if attached[w] >= 100 and attached[w] > standalone[w])
         by_franco: Dict[str, Counter] = defaultdict(Counter)
@@ -448,7 +450,9 @@ class NgramBaseline:
                 for k, token in enumerate(tokens):
                     if (token.lower() in self.attach_words and k + 1 < len(tokens)
                             and re.search("[A-Za-z0-9]", tokens[k + 1])):
-                        prefix += PREFIX_WORDS[token.lower()]        # attached to the next word
+                        # attached to the next word; l + al- contracts to ll- also
+                        # when both are standalone words (l el nas -> llnAs)
+                        prefix = join_prefix(prefix, PREFIX_WORDS[token.lower()])
                         continue
                     out = self.translate_token(token, cache)
                     if prefix:

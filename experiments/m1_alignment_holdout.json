@@ -8,19 +8,19 @@
    "char_errors": 320632,
    "word_pairs_counted": 28248672,
    "dictionary_size": 860970,
-   "build_min": 1.9,
+   "build_min": 1.6,
    "rows_better_than_equal": 0,
    "rows_worse_than_equal": 0
   },
   "prefix": {
-   "cer": 0.05827,
-   "wer": 0.15544,
-   "char_errors": 284437,
+   "cer": 0.05821,
+   "wer": 0.15512,
+   "char_errors": 284132,
    "word_pairs_counted": 90950400,
    "dictionary_size": 1628173,
-   "build_min": 4.8,
+   "build_min": 4.0,
    "rows_better_than_equal": 2612,
-   "rows_worse_than_equal": 289
+   "rows_worse_than_equal": 288
   }
  },
  "best": "prefix",

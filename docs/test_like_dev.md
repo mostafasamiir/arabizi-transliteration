@@ -88,14 +88,14 @@ version by accident. Only after an agreed data change: `--write-manifest`.
 
 | Run | Full dev CER / WER | Test-like (2,227) | **Matched structure (1,713)** | Untouched by P7 (1,952) |
 | :-- | --: | --: | --: | --: |
-| `m1_f1_2026-12-13_official` (lowercased, full pool) | **0.1120 / 0.2203** | 0.0869 | **0.0577** | 0.0951 |
-| `m1_f1_2026-12-13_full_cased` | 0.1125 / 0.2216 | 0.0873 | 0.0580 | 0.0956 |
-| `m1_f1_2026-12-13_tune_lower` | 0.1352 / 0.2846 | 0.1098 | 0.0803 | 0.1171 |
-| `m1_f1_2026-12-13_tune_cased` | 0.1366 / 0.2883 | 0.1111 | 0.0814 | 0.1186 |
+| `m1_f1_2026-12-13_official` (lowercased, full pool) | **0.1120 / 0.2199** | 0.0868 | **0.0576** | 0.0950 |
+| `m1_f1_2026-12-13_full_cased` | 0.1124 / 0.2213 | 0.0872 | 0.0579 | 0.0955 |
+| `m1_f1_2026-12-13_tune_lower` | 0.1351 / 0.2843 | 0.1097 | 0.0802 | 0.1170 |
+| `m1_f1_2026-12-13_tune_cased` | 0.1365 / 0.2880 | 0.1110 | 0.0814 | 0.1185 |
 
 Hyphen handling (`auto`, chosen on held-out training rows; `docs/m1_hyphens.md`)
 then lowered M1 from 0.1216 / 0.2419 to 0.1193 / 0.2394, and the prefix
-alignment of the dictionary (`docs/m1_alignment.md`) to **0.1120 / 0.2203**.
+alignment of the dictionary (`docs/m1_alignment.md`) to **0.1120 / 0.2199**.
 
 Keeping the word-final tanween (`جداً`, `أولاً`, `طبعاً`; the token splitter
 used to strip it as punctuation; Arabic and Franco tokens now have separate

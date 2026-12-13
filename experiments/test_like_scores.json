@@ -10,23 +10,23 @@
       "input": "paired (Franco_clean)",
       "full_dev": {
         "rows": 2901,
-        "cer": 0.1125,
-        "wer": 0.2216
+        "cer": 0.1124,
+        "wer": 0.2213
       },
       "test_like": {
         "rows": 2227,
-        "cer": 0.0873,
-        "wer": 0.1921
+        "cer": 0.0872,
+        "wer": 0.1917
       },
       "untouched_by_p7": {
         "rows": 1952,
-        "cer": 0.0956,
-        "wer": 0.1966
+        "cer": 0.0955,
+        "wer": 0.1963
       },
       "matched_structure": {
         "rows": 1713,
-        "cer": 0.058,
-        "wer": 0.1557
+        "cer": 0.0579,
+        "wer": 0.1553
       }
     },
     {
@@ -35,22 +35,22 @@
       "full_dev": {
         "rows": 2901,
         "cer": 0.112,
-        "wer": 0.2203
+        "wer": 0.2199
       },
       "test_like": {
         "rows": 2227,
-        "cer": 0.0869,
-        "wer": 0.191
+        "cer": 0.0868,
+        "wer": 0.1906
       },
       "untouched_by_p7": {
         "rows": 1952,
-        "cer": 0.0951,
-        "wer": 0.1953
+        "cer": 0.095,
+        "wer": 0.195
       },
       "matched_structure": {
         "rows": 1713,
-        "cer": 0.0577,
-        "wer": 0.1547
+        "cer": 0.0576,
+        "wer": 0.1543
       }
     },
     {
@@ -58,23 +58,23 @@
       "input": "paired (Franco_clean)",
       "full_dev": {
         "rows": 2901,
-        "cer": 0.1366,
-        "wer": 0.2883
+        "cer": 0.1365,
+        "wer": 0.288
       },
       "test_like": {
         "rows": 2227,
-        "cer": 0.1111,
-        "wer": 0.2581
+        "cer": 0.111,
+        "wer": 0.2577
       },
       "untouched_by_p7": {
         "rows": 1952,
-        "cer": 0.1186,
-        "wer": 0.2603
+        "cer": 0.1185,
+        "wer": 0.26
       },
       "matched_structure": {
         "rows": 1713,
         "cer": 0.0814,
-        "wer": 0.2211
+        "wer": 0.2208
       }
     },
     {
@@ -82,23 +82,23 @@
       "input": "paired (Franco_clean)",
       "full_dev": {
         "rows": 2901,
-        "cer": 0.1352,
-        "wer": 0.2846
+        "cer": 0.1351,
+        "wer": 0.2843
       },
       "test_like": {
         "rows": 2227,
-        "cer": 0.1098,
-        "wer": 0.2545
+        "cer": 0.1097,
+        "wer": 0.2541
       },
       "untouched_by_p7": {
         "rows": 1952,
-        "cer": 0.1171,
-        "wer": 0.2565
+        "cer": 0.117,
+        "wer": 0.2562
       },
       "matched_structure": {
         "rows": 1713,
-        "cer": 0.0803,
-        "wer": 0.218
+        "cer": 0.0802,
+        "wer": 0.2176
       }
     }
   ]
