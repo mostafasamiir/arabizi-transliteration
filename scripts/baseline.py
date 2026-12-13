@@ -36,13 +36,20 @@ from src.evaluation.metrics import corpus_metrics  # noqa: E402
 from src.models.ngram_baseline import NgramBaseline  # noqa: E402
 
 
-def read_chunks(path: Path, max_chunks: int):
-    """Yield (Franco_clean, Egyptian) pairs from chunks_train.parquet, in file order."""
+def read_chunks(path: Path, max_chunks: int, only_ids: "set | None" = None):
+    """
+    Yield (Franco_clean, Egyptian) pairs from chunks_train.parquet, in file
+    order. With only_ids, only chunks whose chunk_id is in the set (the frozen
+    tuning subset, data/splits/train_tune_chunk_ids.txt).
+    """
     source = pq.ParquetFile(path)
     seen = 0
     for i in range(source.num_row_groups):
-        group = source.read_row_group(i, columns=["Franco_clean", "Egyptian"])
-        for fr, ar in zip(group["Franco_clean"].to_pylist(), group["Egyptian"].to_pylist()):
+        group = source.read_row_group(i, columns=["chunk_id", "Franco_clean", "Egyptian"])
+        for cid, fr, ar in zip(group["chunk_id"].to_pylist(), group["Franco_clean"].to_pylist(),
+                               group["Egyptian"].to_pylist()):
+            if only_ids is not None and cid not in only_ids:
+                continue
             if seen >= max_chunks:
                 return
             seen += 1
@@ -68,6 +75,8 @@ def main() -> int:
     parser.add_argument("--base-config", default="configs/base.yaml")
     parser.add_argument("--tag", default="base")
     parser.add_argument("--dev", default=None, help="default: rows_dev.parquet from base.yaml")
+    parser.add_argument("--tune", action="store_true",
+                        help="build from the frozen 200,000-chunk tuning subset instead of the pool")
     args = parser.parse_args()
 
     base = yaml.safe_load(open(args.base_config, encoding="utf-8"))
@@ -77,7 +86,11 @@ def main() -> int:
 
     started = time.time()
     model = NgramBaseline(cfg)
-    fit_stats = model.fit(read_chunks(data_dir / base["paths"]["chunks_train"], cfg["data"]["max_chunks"]))
+    tune_ids = None
+    if args.tune:
+        ids_file = data_dir / base["paths"]["splits_dir"] / "train_tune_chunk_ids.txt"
+        tune_ids = {line.strip() for line in ids_file.read_text(encoding="utf-8").splitlines() if line.strip()}
+    fit_stats = model.fit(read_chunks(data_dir / base["paths"]["chunks_train"], cfg["data"]["max_chunks"], tune_ids))
     build_min = (time.time() - started) / 60
     print(f"Built in {build_min:.1f} min: {fit_stats}")
 
@@ -99,7 +112,8 @@ def main() -> int:
     )
     result = {
         "run_name": run_name, "owner": "Member 1", "model": "M1", "features": "F1",
-        "train_data": f"first {cfg['data']['max_chunks']:,} chunks of chunks_train",
+        "train_data": (f"train_tune subset ({len(tune_ids):,} chunks)" if tune_ids is not None
+                       else f"first {cfg['data']['max_chunks']:,} chunks of chunks_train"),
         "train_steps": 0,
         **{k: v for k, v in scores.items() if k.startswith("dev_")},
         "train_time_min": round(build_min, 1),
