@@ -1,0 +1,62 @@
+{
+  "sample_share": 0.1,
+  "seed": 42,
+  "rows_total": 542947,
+  "rows_sample": 54226,
+  "franco_chars_quantiles": {
+    "0.05": 717,
+    "0.25": 1397,
+    "0.5": 2001,
+    "0.75": 3129,
+    "0.95": 4659,
+    "0.99": 5010
+  },
+  "franco_chars_median": 2001,
+  "franco_lines_median": 13,
+  "empty_line_share": 0.2524,
+  "rows_line_counts_match": 0.8837,
+  "length_ratio_median": 0.826,
+  "digit_letters": {
+    "3": 2613309,
+    "2": 1643791,
+    "7": 1413416,
+    "5": 305819,
+    "6": 117978,
+    "9": 33380,
+    "8": 5665,
+    "1": 5023,
+    "4": 2052,
+    "0": 1996,
+    "٢": 2,
+    "٠": 1,
+    "٨": 1,
+    "٦": 1
+  },
+  "rows_with_capitals": 0.7622,
+  "rows_with_elongation": 0.1899,
+  "arabic_side": {
+    "rows with diacritics": 0.8327,
+    "rows with hamza alef forms": 0.9899,
+    "rows with Latin letters": 0.3281,
+    "rows with digits 0-9": 0.6665,
+    "rows with Arabic-Indic digits": 0.1176
+  },
+  "clusters": {
+    "Franco side mostly Arabic script (>20% of words)": 0.0337,
+    "Arabic-script words in Franco, copied in the Arabic": 0.0696,
+    "Half-Latin half-Arabic broken words in Franco": 0.1176,
+    "Latin words in the Arabic text": 0.3132,
+    "Number in Franco written as Arabic words": 0.0086,
+    "Digits 0-9 in the Arabic text": 0.6665,
+    "Emoji (either side)": 0.0109,
+    "URLs / e-mail addresses": 0.0506,
+    "Invisible direction marks in Franco": 0.0002,
+    "Line counts differ between the sides": 0.1163
+  },
+  "word_shares": {
+    "Arabic-script words in Franco": 0.0349,
+    "Copied word pairs removed (P7, both directions)": 0.0353,
+    "Latin words in the Arabic text": 0.0078
+  },
+  "rows_mostly_arabic": 0.0337
+}
