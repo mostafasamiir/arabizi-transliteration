@@ -31,6 +31,7 @@ char_ngrams:
   decoding: viterbi
 
 output:
+  hyphens: auto      # same as ngram_baseline.yaml (docs/m1_hyphens.md)
   # Arabic writes these one-letter words joined to the next word
   # ("el mawdoo3" → "الموضوع", "w enta" → "وأنت"); a translated token equal to
   # one of them is attached to the following word.

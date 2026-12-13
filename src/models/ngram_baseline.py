@@ -61,6 +61,11 @@ _FRANCO_WORD = re.compile(r"^[a-z0-9']+$")
 # word for "year") or to other numbers (5881 -> 1881). Digit tokens with an
 # apostrophe are Arabizi words (7'2 = haq) and keep the learned path.
 _NUMBER = re.compile(r"^\d+(?:[.,:/-]\d+)*%?$")
+# A hyphen between two word parts (el-nas, be-shakl, el-3alam). Numbers and
+# ranges (10-12, 2020-2021, COVID-19) are never split: every part must
+# contain a Latin letter.
+_HYPHEN = re.compile(r"(?<=[A-Za-z0-9'])-(?=[A-Za-z0-9'])")
+HYPHEN_MODES = ("keep", "split", "auto")
 _ARABIC_WORD = re.compile(r"^[ء-يً-ْ]+$")
 
 
@@ -168,6 +173,13 @@ class NgramBaseline:
         )
         self.decoding = ng.get("decoding", "viterbi")
         self.attach = set(config.get("output", {}).get("attach_prefixes", []))
+        # How a hyphenated Franco word is read: keep = one word (as learned);
+        # split = each part is a word ("el-nas" -> "el" + "nas", then the
+        # prefix joiner attaches al-); auto = keep it when the dictionary
+        # knows the whole word, otherwise split.
+        self.hyphens = config.get("output", {}).get("hyphens", "keep")
+        if self.hyphens not in HYPHEN_MODES:
+            raise ValueError(f"output.hyphens must be one of {HYPHEN_MODES}, got {self.hyphens!r}")
 
     # ------------------------------------------------------------------ fit
 
@@ -236,6 +248,24 @@ class NgramBaseline:
             trail = kept + trail[marks.end():]
         return map_punct(lead) + out + map_punct(trail)
 
+    def hyphen_parts(self, token: str) -> List[str]:
+        """
+        The tokens a Franco token is read as, given the hyphen mode.
+
+        Punctuation around the token stays on the first / last part.
+        """
+        if self.hyphens == "keep" or "-" not in token:
+            return [token]
+        lead, core, trail = split_token(token)
+        parts = _HYPHEN.split(core)
+        if len(parts) < 2 or not all(re.search("[A-Za-z]", p) for p in parts):
+            return [token]
+        if self.hyphens == "auto" and (core if self.case_sensitive else core.lower()) in self.dictionary:
+            return [token]
+        parts[0] = lead + parts[0]
+        parts[-1] = parts[-1] + trail
+        return parts
+
     def predict(self, rows: Sequence[str]) -> List[str]:
         """
         Raw Franco rows → Arabic rows (same length and order). Always returns
@@ -250,9 +280,10 @@ class NgramBaseline:
             for line in clean_franco(row).split("\n"):
                 words = []
                 for token in line.split(" ") if line else []:
-                    if token not in cache:
-                        cache[token] = self.translate_word(token)
-                    words.append(cache[token])
+                    for part in self.hyphen_parts(token):
+                        if part not in cache:
+                            cache[part] = self.translate_word(part)
+                        words.append(cache[part])
                 lines.append(self.join_words(words))
             out_rows.append(to_arabic_digits("\n".join(lines)))
         return out_rows

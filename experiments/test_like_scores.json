@@ -10,23 +10,23 @@
       "input": "paired (Franco_clean)",
       "full_dev": {
         "rows": 2901,
-        "cer": 0.1226,
-        "wer": 0.2443
+        "cer": 0.12,
+        "wer": 0.2416
       },
       "test_like": {
         "rows": 2227,
-        "cer": 0.0972,
-        "wer": 0.2149
+        "cer": 0.095,
+        "wer": 0.2126
       },
       "untouched_by_p7": {
         "rows": 1952,
-        "cer": 0.1052,
-        "wer": 0.2197
+        "cer": 0.1033,
+        "wer": 0.2173
       },
       "matched_structure": {
         "rows": 1713,
-        "cer": 0.0675,
-        "wer": 0.1784
+        "cer": 0.0657,
+        "wer": 0.1764
       }
     },
     {
@@ -34,23 +34,23 @@
       "input": "paired (Franco_clean)",
       "full_dev": {
         "rows": 2901,
-        "cer": 0.1216,
-        "wer": 0.2419
+        "cer": 0.1193,
+        "wer": 0.2395
       },
       "test_like": {
         "rows": 2227,
-        "cer": 0.0963,
-        "wer": 0.2129
+        "cer": 0.0944,
+        "wer": 0.211
       },
       "untouched_by_p7": {
         "rows": 1952,
-        "cer": 0.1042,
-        "wer": 0.2173
+        "cer": 0.1025,
+        "wer": 0.2152
       },
       "matched_structure": {
         "rows": 1713,
-        "cer": 0.0668,
-        "wer": 0.1766
+        "cer": 0.0652,
+        "wer": 0.1748
       }
     },
     {
@@ -58,23 +58,23 @@
       "input": "paired (Franco_clean)",
       "full_dev": {
         "rows": 2901,
-        "cer": 0.1602,
-        "wer": 0.3489
+        "cer": 0.1541,
+        "wer": 0.3387
       },
       "test_like": {
         "rows": 2227,
-        "cer": 0.1343,
-        "wer": 0.3187
+        "cer": 0.1289,
+        "wer": 0.3096
       },
       "untouched_by_p7": {
         "rows": 1952,
-        "cer": 0.1412,
-        "wer": 0.3211
+        "cer": 0.1364,
+        "wer": 0.3123
       },
       "matched_structure": {
         "rows": 1713,
-        "cer": 0.1044,
-        "wer": 0.2825
+        "cer": 0.0997,
+        "wer": 0.2746
       }
     },
     {
@@ -82,23 +82,23 @@
       "input": "paired (Franco_clean)",
       "full_dev": {
         "rows": 2901,
-        "cer": 0.1585,
-        "wer": 0.3432
+        "cer": 0.1527,
+        "wer": 0.3338
       },
       "test_like": {
         "rows": 2227,
-        "cer": 0.1327,
-        "wer": 0.3132
+        "cer": 0.1275,
+        "wer": 0.3047
       },
       "untouched_by_p7": {
         "rows": 1952,
-        "cer": 0.1396,
-        "wer": 0.3156
+        "cer": 0.135,
+        "wer": 0.3076
       },
       "matched_structure": {
         "rows": 1713,
-        "cer": 0.1029,
-        "wer": 0.2773
+        "cer": 0.0984,
+        "wer": 0.27
       }
     }
   ]

@@ -29,6 +29,10 @@ char_ngrams:
   decoding: viterbi
 
 output:
+  # Hyphenated Franco words (el-nas): keep | split | auto (whole word if the
+  # dictionary knows it, else split). Chosen on held-out training rows:
+  # docs/m1_hyphens.md.
+  hyphens: auto
   # Arabic writes these one-letter words joined to the next word
   # ("el mawdoo3" → "الموضوع", "w enta" → "وأنت"); a translated token equal to
   # one of them is attached to the following word.
