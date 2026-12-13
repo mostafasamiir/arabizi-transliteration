@@ -20,6 +20,13 @@ dictionary:
   # (also chunks that line up once standalone prefix words el, w, b, l, f are
   # joined to the next word). Chosen on held-out training rows: docs/m1_alignment.md.
   alignment: prefix
+  # Context rules for ambiguous words (ba3d el nas -> baED, ba3d kda -> baEd):
+  # learned from a second pass over the chunks; a rule is kept when its
+  # context picks another spelling in >= context_min_share of >= context_min_count
+  # cases. Chosen on held-out training rows: docs/m1_context.md.
+  context: true
+  context_min_count: 5
+  context_min_share: 0.6
   # Lowercasing ablation (INTERFACES.md §4): false = Franco words are looked up
   # lowercased ("Ana" = "ana"); true = case kept. See configs/ngram_baseline_cased.yaml.
   case_sensitive: true

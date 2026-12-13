@@ -319,3 +319,24 @@ def test_chained_standalone_prefixes_contract_and_case_insensitive_stats():
         mm = NgramBaseline(cfg)
         mm.fit(chunks)
         assert "il" not in mm.attach_words
+
+
+def test_context_rules_pick_the_spelling_the_neighbours_call_for(tmp_path):
+    # ba3d = baEd ("after") or baED ("some"): "ba3d el nas" is "some people".
+    cfg = {"dictionary": {"min_count": 1, "min_share": 0.3, "alignment": "prefix", "context": True},
+           "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10},
+           "output": {"attach_prefixes": ["ال", "و"]}}
+    chunks = ([("ba3d el nas", "بعض الناس")] * 30 + [("ba3d kda", "بعد كدا")] * 40
+              + [("el nas", "الناس")] * 120)
+    m = NgramBaseline(cfg)
+    stats = m.fit(chunks, context_chunks=chunks)
+    assert m.dictionary["ba3d"] == "بعد"                         # the overall most frequent spelling
+    assert stats["context_rules"] >= 1
+    assert m.predict(["ba3d el nas"])[0] == "بعض الناس"          # next word "nas" picks baED
+    assert m.predict(["ba3d kda"])[0] == "بعد كدا"
+    assert m.predict(["ba3d"])[0] == "بعد"                       # no context: dictionary
+    m.save(tmp_path / "ckpt")
+    assert NgramBaseline.load(tmp_path / "ckpt").predict(["ba3d el nas"])[0] == "بعض الناس"
+    # Switched off, the same model ignores the rules
+    m.use_context = False
+    assert m.predict(["ba3d el nas"])[0] == "بعد الناس"

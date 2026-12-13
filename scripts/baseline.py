@@ -98,7 +98,12 @@ def main() -> int:
             used += 1
             yield pair
 
-    fit_stats = model.fit(counted(read_chunks(data_dir / base["paths"]["chunks_train"], cfg["data"]["max_chunks"], tune_ids)))
+    chunks_path = data_dir / base["paths"]["chunks_train"]
+    # dictionary.context needs a second pass over the same chunks.
+    context_chunks = (read_chunks(chunks_path, cfg["data"]["max_chunks"], tune_ids)
+                      if cfg.get("dictionary", {}).get("context") else None)
+    fit_stats = model.fit(counted(read_chunks(chunks_path, cfg["data"]["max_chunks"], tune_ids)),
+                          context_chunks=context_chunks)
     build_min = (time.time() - started) / 60
     print(f"Built in {build_min:.1f} min: {fit_stats}")
 
