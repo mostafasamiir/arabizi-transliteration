@@ -20,6 +20,7 @@ from torch.utils.data import DataLoader, Dataset, Sampler
 from src.features.vocab import CharVocab
 from src.preprocessing.cleaner import clean_franco
 from src.preprocessing.chunker import RowPlan, split_row
+from src.preprocessing.normalizer import lowercase
 
 
 TRAIN_COLUMNS = ["chunk_id", "ID", "k", "Franco_clean", "Egyptian"]
@@ -44,7 +45,8 @@ class ChunkDataset(Dataset):
 
     def __init__(self, data_dir: str | Path, split: str,
                  franco_vocab: CharVocab, arabic_vocab: CharVocab,
-                 *, ctc: bool = False, cache_row_groups: int = 2) -> None:
+                 *, ctc: bool = False, cache_row_groups: int = 2,
+                 lowercase_franco: bool = False) -> None:
         if split not in {"train", "train_tune"}:
             raise ValueError("ChunkDataset supports train/train_tune; use InferenceChunkDataset for dev")
         if cache_row_groups < 1:
@@ -55,6 +57,7 @@ class ChunkDataset(Dataset):
         self.franco_vocab = franco_vocab
         self.arabic_vocab = arabic_vocab
         self.ctc = bool(ctc)
+        self.lowercase_franco = bool(lowercase_franco)
         self.cache_row_groups = cache_row_groups
         self._cache: OrderedDict[int, object] = OrderedDict()
         self._parquet_file = None
@@ -100,7 +103,8 @@ class ChunkDataset(Dataset):
                 if allowed_tune is not None and chunks[row_pos] not in allowed_tune:
                     continue
                 index = len(self.lengths)
-                self.lengths.append(len(text))
+                effective_text = lowercase(text) if self.lowercase_franco else text
+                self.lengths.append(len(effective_text))
                 self.row_groups.append(group_id)
                 self.row_positions.append(row_pos)
                 self.group_indices[group_id].append(index)
@@ -136,11 +140,12 @@ class ChunkDataset(Dataset):
         group_id = self.row_groups[index]
         pos = self.row_positions[index]
         row = self._row_group(group_id).slice(pos, 1).to_pylist()[0]
-        if len(row["Franco_clean"]) != self.lengths[index]:
+        source = lowercase(row["Franco_clean"]) if self.lowercase_franco else row["Franco_clean"]
+        if len(source) != self.lengths[index]:
             raise RuntimeError("Parquet source changed after the dataset index was built")
         return {
-            "id": row["chunk_id"], "raw_franco": row["Franco_clean"],
-            "raw_arabic": row["Egyptian"], "src": self.franco_vocab.encode(row["Franco_clean"]),
+            "id": row["chunk_id"], "raw_franco": source,
+            "raw_arabic": row["Egyptian"], "src": self.franco_vocab.encode(source),
             "tgt": self.arabic_vocab.encode(row["Egyptian"]),
         }
 

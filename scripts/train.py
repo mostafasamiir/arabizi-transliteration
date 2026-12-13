@@ -238,7 +238,9 @@ def main(argv: list[str] | None = None) -> int:
     model = model_cls(franco_vocab, arabic_vocab, config, **extra)
     split = "train_tune" if train_data == "tune" else "train"
     print(f"[data] indexing {split} chunks under {data_dir} ...", flush=True)
-    dataset = ChunkDataset(data_dir, split, franco_vocab, arabic_vocab, ctc=ctc)
+    ablation = config.get("ablation") or {}
+    dataset = ChunkDataset(data_dir, split, franco_vocab, arabic_vocab, ctc=ctc,
+                           lowercase_franco=bool(ablation.get("lowercase", False)))
     collate = partial(collate_chunks, franco_vocab=franco_vocab, arabic_vocab=arabic_vocab, ctc=ctc)
     dev_path = data_dir / paths.get("rows_dev_small", "processed/rows_dev_small.parquet")
     evaluator = DevSmallEvaluator(dev_path, batch_size=int((config.get("evaluation") or {}).get("batch_size", 64)),

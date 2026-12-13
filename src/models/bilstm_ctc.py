@@ -211,10 +211,15 @@ class BiLSTMCTC(nn.Module):
         """Clean, predict, rejoin rows, and format Arabic digits per P6."""
         from src.preprocessing.cleaner import clean_franco, to_arabic_digits
         from src.preprocessing.chunker import join_row, split_row
+        from src.preprocessing.normalizer import lowercase
 
         if batch_size < 1:
             raise ValueError("batch_size must be positive")
-        plans = [split_row(clean_franco(row)) for row in raw_rows]
+        lowercase_franco = bool((self.config.get("ablation") or {}).get("lowercase", False))
+        cleaned_rows = [clean_franco(row) for row in raw_rows]
+        if lowercase_franco:
+            cleaned_rows = [lowercase(row) for row in cleaned_rows]
+        plans = [split_row(row) for row in cleaned_rows]
         flat_chunks = [(row_i, chunk_i, chunk.text)
                        for row_i, plan in enumerate(plans)
                        for chunk_i, chunk in enumerate(plan.chunks)]

@@ -20,6 +20,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.features.vocab import CharVocab
+from src.preprocessing.normalizer import lowercase
 
 
 FIXTURE_PAIRS = (
@@ -55,7 +56,7 @@ def _load_train_ids(path: Path) -> set[int]:
     return ids
 
 
-def _oov_summary(path: Path, vocab: CharVocab, column: str) -> dict:
+def _oov_summary(path: Path, vocab: CharVocab, column: str, *, lowercase_text: bool = False) -> dict:
     pq = _parquet()
     if not path.is_file():
         raise FileNotFoundError(f"dev Parquet not found: {path}")
@@ -70,6 +71,8 @@ def _oov_summary(path: Path, vocab: CharVocab, column: str) -> dict:
         for text in texts:
             if not isinstance(text, str):
                 raise ValueError(f"non-text value in {path}, column {column}")
+            if lowercase_text:
+                text = lowercase(text)
             total += len(text)
             oov += sum(char not in vocab.token_to_id for char in text)
     return {"characters": total, "oov_characters": oov,
@@ -103,7 +106,8 @@ def build_fixture(output_dir: Path) -> dict:
     return report
 
 
-def build_production(data_dir: Path, output_dir: Path, min_freq: int = 50) -> dict:
+def build_production(data_dir: Path, output_dir: Path, min_freq: int = 50,
+                     *, lowercase_franco: bool = False) -> dict:
     """Stream the official train chunks and save independent source/target vocabs."""
     if min_freq != 50:
         raise ValueError("production min_freq is fixed at 50 by INTERFACES.md §5")
@@ -128,20 +132,22 @@ def build_production(data_dir: Path, output_dir: Path, min_freq: int = 50) -> di
                 raise ValueError(f"chunk row ID {row_id} is outside frozen train IDs")
             if not isinstance(src, str) or not src or not isinstance(tgt, str) or not tgt:
                 raise ValueError(f"empty or non-text training chunk at row group {group_i}, item {rows}")
-            source_counts.update(src)
+            source_counts.update(lowercase(src) if lowercase_franco else src)
             target_counts.update(tgt)
             rows += 1
     if rows == 0:
         raise ValueError(f"no training chunks found in {chunks_path}")
     source_vocab = CharVocab(source_counts, min_freq=min_freq, side="franco",
                              training_provenance="official train chunks only",
-                             metadata={"training_chunks": rows})
+                             metadata={"training_chunks": rows,
+                                       "lowercase_franco": bool(lowercase_franco)})
     target_vocab = CharVocab(target_counts, min_freq=min_freq, side="arabic",
                              training_provenance="official train chunks only",
                              metadata={"training_chunks": rows})
     dev_path = data_dir / "processed" / "rows_dev.parquet"
     dev_summary = {
-        "franco": _oov_summary(dev_path, source_vocab, "Franco_clean"),
+        "franco": _oov_summary(dev_path, source_vocab, "Franco_clean",
+                                lowercase_text=lowercase_franco),
         "arabic": _oov_summary(dev_path, target_vocab, "Egyptian"),
     }
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -150,6 +156,7 @@ def build_production(data_dir: Path, output_dir: Path, min_freq: int = 50) -> di
     report = {
         "mode": "production", "training_split": "train", "rows": rows,
         "min_freq": min_freq, "source_vocab_size": len(source_vocab),
+        "lowercase_franco": bool(lowercase_franco),
         "target_vocab_size": len(target_vocab),
         "source_characters_counted": sum(source_counts.values()),
         "target_characters_counted": sum(target_counts.values()),
@@ -169,6 +176,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--data-dir", type=Path, help="root containing processed/ and splits/ (overrides config)")
     parser.add_argument("--output-dir", type=Path, help="writable vocabulary/report folder")
     parser.add_argument("--min-freq", type=int, default=50)
+    parser.add_argument("--lowercase-franco", action="store_true",
+                        help="lowercase Franco before counting source vocabulary characters")
     parser.add_argument("--fixture", action="store_true", help="isolated tiny fixture mode; not training data")
     return parser
 
@@ -187,7 +196,8 @@ def main(argv: list[str] | None = None) -> int:
         # Keep outputs in the writable project working directory by default;
         # the mounted Kaggle input root may be read-only.
         output_dir = args.output_dir or (PROJECT_ROOT / "data" / "processed")
-        report = build_production(data_dir, output_dir, min_freq=args.min_freq)
+        report = build_production(data_dir, output_dir, min_freq=args.min_freq,
+                                  lowercase_franco=args.lowercase_franco)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
 
