@@ -1,0 +1,79 @@
+{
+  "rows_raw": 542947,
+  "rows_clean": 524472,
+  "clean_dropped": {
+    "Franco mostly Arabic script": 18446,
+    "empty text": 13,
+    "duplicate pair": 16
+  },
+  "rows_train": 521571,
+  "rows_dev": 2901,
+  "rows_dev_small": 188,
+  "chunks": 6523898,
+  "franco_kept_share_of_train": 0.7748,
+  "franco_chars_dropped_by_reason": {
+    "line counts differ": 226278197,
+    "foreign word left": 17377540,
+    "number written as words": 3435025,
+    "piece without letters on one side": 50916,
+    "length ratio outside noise range": 1251419,
+    "piece over max_chars": 12812445
+  },
+  "copied_word_pairs_removed": 7162628,
+  "rows_with_copied_words": 189052,
+  "rows_per_bucket": {
+    "train": [
+      131142,
+      133275,
+      128613,
+      128541
+    ],
+    "dev": [
+      730,
+      741,
+      713,
+      717
+    ],
+    "dev_small": [
+      45,
+      50,
+      46,
+      47
+    ]
+  },
+  "chunk_franco_length": {
+    "mean": 142.0,
+    "p50": 148,
+    "p95": 245,
+    "max": 256
+  },
+  "chunks_per_row_median": 12.0,
+  "line_pairs_by_sentence_share": 0.9907,
+  "chunking_fixes": {
+    "first chunker": {
+      "kept": 0.7208,
+      "too_long": 0.0633
+    },
+    "+ closing quotes": {
+      "kept": 0.7234,
+      "too_long": 0.0607
+    },
+    "+ commas (current)": {
+      "kept": 0.7717,
+      "too_long": 0.0109
+    }
+  },
+  "dev_round_trip_exact": "2901/2901",
+  "dev_chunk_endings": {
+    "first chunker": {
+      "sentence": 0.8937,
+      "clause": 0.0034,
+      "word cut": 0.1029
+    },
+    "current": {
+      "sentence": 0.8933,
+      "clause": 0.0958,
+      "word cut": 0.0109
+    }
+  }
+}
