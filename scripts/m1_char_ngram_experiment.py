@@ -45,6 +45,15 @@ VARIANTS = [
     ("train_pairs 240k", {"train_pairs": 240000}),
     ("greedy decoding", {"decoding": "greedy"}),
 ]
+# Second round: the two settings that each beat the control, combined, and
+# one step further on each.
+COMBINATIONS = [
+    ("control", {}),
+    ("max_n 5 + 240k", {"max_n": 5, "train_pairs": 240000}),
+    ("max_n 6", {"max_n": 6}),
+    ("max_n 6 + 240k", {"max_n": 6, "train_pairs": 240000}),
+    ("max_n 5 + 480k", {"max_n": 5, "train_pairs": 480000}),
+]
 
 
 def fallback_tokens(model: NgramBaseline, rows) -> int:
@@ -69,6 +78,8 @@ def main() -> int:
     ap.add_argument("--rows", type=int, default=3000)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--out", default="experiments/m1_char_ngram_holdout.json")
+    ap.add_argument("--round", choices=("single", "combined"), default="single",
+                    help="single: one change at a time; combined: the second round")
     args = ap.parse_args()
 
     base = yaml.safe_load(open(args.base_config, encoding="utf-8"))
@@ -93,7 +104,7 @@ def main() -> int:
           f"of {sum(len(r.split()) for r in src):,}")
 
     results, rows = [], {}
-    for name, change in VARIANTS:
+    for name, change in (VARIANTS if args.round == "single" else COMBINATIONS):
         t = time.time()
         size = model.refit_char_ngrams(**{**CONTROL, **change})
         fit_s = time.time() - t
