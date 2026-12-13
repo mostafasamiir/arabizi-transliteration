@@ -16,8 +16,10 @@ GPU) with dataset version 2. Lower CER and WER are better.
 - Speed: about 13.5-14 training steps per second on one T4 with mixed precision.
 - The run stopped as planned after one epoch (`stop_reason: max_epochs`). The best `dev_small` checkpoint
   was step 100,000 (CER 11.11%); the last check at 101,939 was 11.12%, so the model had levelled off.
-- `dev_small` CER in the 2,000-step test run fell from 106% (step 1,000, still in warm-up, writing too much)
-  to 71% (step 2,000). The learning rate was halved three times during the full run (5e-4 → 6.25e-5).
+- `dev_small` CER during the full run (from `run_info.json`): 17.9% at 5,000 steps, 14.4% at 10,000,
+  12.3% at 30,000, 11.5% at 50,000, 11.3% at 75,000 and 11.1% at 100,000. Most of the gain came in the
+  first 50,000 steps; the last 50,000 gained only 0.4 points. The learning rate was halved three times
+  (5e-4 → 6.25e-5) when the curve flattened.
 
 **Compared with the other models** (full dev): M1 ≈ 14.9%, M2 (F3) 11.22% / 23.15%, M3 (F3+F4)
 10.55% / 19.04%. M4 is 0.2 CER points behind M2 but better on WER (whole words), and 0.9 points behind M3.
