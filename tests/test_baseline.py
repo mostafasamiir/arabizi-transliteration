@@ -163,3 +163,18 @@ def test_m1_franco_word_with_stray_tanween_is_still_transliterated():
     m.fit([("3ada", "عادة"), ("m7alya", "محلية")] * 3)
     assert m.predict(["3ada" + tanween])[0] == "عادة" + tanween
     assert m.predict(["m7alya" + tanween + "،"])[0] == "محلية" + tanween + "،"
+
+
+def test_m1_does_not_double_a_final_tanween():
+    # Training examples 877, 1356, 3737: the dictionary word already ends with
+    # tanween and the Franco token carries one too.
+    tanween = chr(0x064B)
+    cfg = {"dictionary": {"min_count": 1, "min_share": 0.3},
+           "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10}}
+    m = NgramBaseline(cfg)
+    words = {"tfseela": "تفصيلا", "a7yanan": "أحيانا", "mgana": "مجانا"}
+    m.fit([(f, a + tanween) for f, a in words.items()] * 3 + [("3ada", "عادة")] * 3)
+    for f, a in words.items():
+        assert m.predict([f + tanween])[0] == a + tanween
+        assert m.predict([f + tanween + "،"])[0] == a + tanween + "،"
+    assert m.predict(["3ada" + tanween])[0] == "عادة" + tanween          # still added when missing

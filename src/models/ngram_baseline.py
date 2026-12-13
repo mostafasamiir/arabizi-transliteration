@@ -50,6 +50,7 @@ _TOKEN = re.compile(r"^([^\w']*)(.*?)([^\w']*)$", re.S)
 # superscript alef) are not \w in Python, so they are listed explicitly:
 # a word-final tanween belongs to the word (جداً), it is not punctuation.
 _MARKS = "\u064B-\u065F\u0670"
+_LEADING_MARKS = re.compile("[" + _MARKS + "]+")
 _TARGET_TOKEN = re.compile(r"^([^\w'" + _MARKS + r"]*)(.*?)([^\w'" + _MARKS + r"]*)$", re.S)
 _ARABIC_LETTER = re.compile(r"[؀-ۿ]")
 # What counts as a clean word on each side when learning the F1 table.
@@ -212,6 +213,12 @@ class NgramBaseline:
             out = self.mapper.transliterate(core)
         else:
             out = self.mapper.transliterate_viterbi(core)
+        # A diacritic typed after the Franco word (tfseelaF) is kept for a word
+        # that has none (3adaF -> AdpF), but not added a second time when the
+        # learned Arabic word already ends with one (tfSylAF, not tfSylAFF).
+        marks = _LEADING_MARKS.match(trail)
+        if marks and out and _LEADING_MARKS.match(out[-1]):
+            trail = trail[marks.end():]
         return map_punct(lead) + out + map_punct(trail)
 
     def predict(self, rows: Sequence[str]) -> List[str]:
