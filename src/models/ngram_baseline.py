@@ -42,7 +42,11 @@ from src.preprocessing.cleaner import clean_franco, to_arabic_digits
 
 # A token = leading punctuation + core + trailing punctuation. \w covers Latin
 # and Arabic letters and digits; the apostrophe is part of Arabizi words (3').
-_TOKEN = re.compile(r"^([^\w']*)(.*?)([^\w']*)$", re.S)
+# Arabic combining marks (tanween, harakat, shadda, superscript alef) are
+# not \w in Python, so they are listed explicitly: a word-final tanween
+# belongs to the word (جداً), it is not trailing punctuation.
+_MARKS = "\u064B-\u065F\u0670"
+_TOKEN = re.compile(r"^([^\w'" + _MARKS + r"]*)(.*?)([^\w'" + _MARKS + r"]*)$", re.S)
 _ARABIC_LETTER = re.compile(r"[؀-ۿ]")
 # What counts as a clean word on each side when learning the F1 table.
 _FRANCO_WORD = re.compile(r"^[a-z0-9']+$")
@@ -65,6 +69,11 @@ def split_token(token: str) -> Tuple[str, str, str]:
     ('', "3'ali", ',')
     >>> split_token("...")
     ('...', '', '')
+
+    A word-final tanween stays with the word (FAQ Q3: tashkeel is scored):
+
+    >>> split_token("\u062c\u062f\u0627\u064b.") == ("", "\u062c\u062f\u0627\u064b", ".")
+    True
     """
     lead, core, trail = _TOKEN.match(token).groups()
     if not core:  # only punctuation: keep it in one piece

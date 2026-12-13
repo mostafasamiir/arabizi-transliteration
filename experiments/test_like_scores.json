@@ -1,0 +1,105 @@
+{
+  "excluded_rows": {
+    "number written as words (FAQ Q5)": 138,
+    "Latin word in the answer (FAQ Q1)": 246,
+    "Arabic script in the Franco (FAQ Q2)": 290
+  },
+  "runs": [
+    {
+      "run_name": "m1_f1_2026-12-13_full_cased",
+      "input": "paired (Franco_clean)",
+      "full_dev": {
+        "rows": 2901,
+        "cer": 0.1226,
+        "wer": 0.2443
+      },
+      "test_like": {
+        "rows": 2227,
+        "cer": 0.0972,
+        "wer": 0.2149
+      },
+      "untouched_by_p7": {
+        "rows": 1952,
+        "cer": 0.1052,
+        "wer": 0.2197
+      },
+      "matched_structure": {
+        "rows": 1713,
+        "cer": 0.0675,
+        "wer": 0.1784
+      }
+    },
+    {
+      "run_name": "m1_f1_2026-12-13_official",
+      "input": "paired (Franco_clean)",
+      "full_dev": {
+        "rows": 2901,
+        "cer": 0.1216,
+        "wer": 0.2419
+      },
+      "test_like": {
+        "rows": 2227,
+        "cer": 0.0963,
+        "wer": 0.2129
+      },
+      "untouched_by_p7": {
+        "rows": 1952,
+        "cer": 0.1042,
+        "wer": 0.2173
+      },
+      "matched_structure": {
+        "rows": 1713,
+        "cer": 0.0668,
+        "wer": 0.1766
+      }
+    },
+    {
+      "run_name": "m1_f1_2026-12-13_tune_cased",
+      "input": "paired (Franco_clean)",
+      "full_dev": {
+        "rows": 2901,
+        "cer": 0.1602,
+        "wer": 0.3489
+      },
+      "test_like": {
+        "rows": 2227,
+        "cer": 0.1343,
+        "wer": 0.3187
+      },
+      "untouched_by_p7": {
+        "rows": 1952,
+        "cer": 0.1413,
+        "wer": 0.3211
+      },
+      "matched_structure": {
+        "rows": 1713,
+        "cer": 0.1044,
+        "wer": 0.2825
+      }
+    },
+    {
+      "run_name": "m1_f1_2026-12-13_tune_lower",
+      "input": "paired (Franco_clean)",
+      "full_dev": {
+        "rows": 2901,
+        "cer": 0.1585,
+        "wer": 0.3432
+      },
+      "test_like": {
+        "rows": 2227,
+        "cer": 0.1327,
+        "wer": 0.3132
+      },
+      "untouched_by_p7": {
+        "rows": 1952,
+        "cer": 0.1396,
+        "wer": 0.3156
+      },
+      "matched_structure": {
+        "rows": 1713,
+        "cer": 0.1029,
+        "wer": 0.2773
+      }
+    }
+  ]
+}

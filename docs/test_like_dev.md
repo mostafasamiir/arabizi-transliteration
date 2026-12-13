@@ -61,17 +61,43 @@ two are reported next to it.
   digit scripts and a percent sign ignored; the decimal point kept). It is still a heuristic: an Arabizi word made only
   of digits (`72` = حق) counts as a number, so its row is left out.
 
-## M1 results (paired input, numbers kept before the dictionary)
+## Matched-structure view (TA answers, 2026-12-13)
 
-| Run | Full dev CER / WER | Test-like CER (2,227 rows) | Untouched by P7 (1,952 rows) |
-| :-- | --: | --: | --: |
-| `m1_f1_2026-12-13_official` (lowercased, full pool) | **0.1221 / 0.2465** | **0.0969** | 0.1048 |
-| `m1_f1_2026-12-13_full_cased` | 0.1230 / 0.2489 | 0.0977 | 0.1058 |
-| `m1_f1_2026-12-13_tune_lower` | 0.1590 / 0.3475 | 0.1333 | 0.1402 |
-| `m1_f1_2026-12-13_tune_cased` | 0.1608 / 0.3531 | 0.1350 | 0.1419 |
+The TA confirmed that in the test **content corresponds line by line and
+blank lines match exactly**. So dev rows whose two sides have a different
+line layout (often the answer has text with no Franco counterpart, the rows
+that hold about half of every model's errors) cannot occur in the test.
+`noise.structure_matches` keeps a row when:
 
-The same M1 model scored 0.1296 when it read the raw `Franco` column. The
-0.0075 difference is the input protocol, not a better model.
+- its blank-line pattern (`[bool(line.strip()) for line in text.split("\n")]`)
+  is identical on both sides, leading, repeated and trailing blank lines included;
+- it has no Arabic letter in the Franco and no Latin word in the answer.
+
+Digit-only tokens are **not** checked, because the TA confirmed they can be
+Arabizi words (`72` = حق). **1,713 of 2,901 rows** qualify. This is the
+closest view to the test and the one to compare models on, next to the
+official full-dev score.
+
+`--manifest experiments/dev_views_manifest.json` saves the row IDs of every
+view with the data version, so every model is compared on the same rows.
+
+## M1 results (paired input, numbers kept before the dictionary, final tanween kept)
+
+| Run | Full dev CER / WER | Test-like (2,227) | **Matched structure (1,713)** | Untouched by P7 (1,952) |
+| :-- | --: | --: | --: | --: |
+| `m1_f1_2026-12-13_official` (lowercased, full pool) | **0.1216 / 0.2419** | 0.0963 | **0.0668** | 0.1042 |
+| `m1_f1_2026-12-13_full_cased` | 0.1226 / 0.2443 | 0.0972 | 0.0675 | 0.1052 |
+| `m1_f1_2026-12-13_tune_lower` | 0.1585 / 0.3432 | 0.1327 | 0.1029 | 0.1396 |
+| `m1_f1_2026-12-13_tune_cased` | 0.1602 / 0.3489 | 0.1343 | 0.1044 | 0.1413 |
+
+Keeping the word-final tanween (`جداً`, `أولاً`, `طبعاً`; the token splitter
+used to strip it as punctuation) lowered M1 from 0.1221 / 0.2465 to
+**0.1216 / 0.2419** on full dev, and from 0.0675 to 0.0668 on the
+matched-structure view.
+
+Before the dev-input fix, M1 scored 0.1296 on full dev reading the raw
+`Franco` column; 0.0075 of the drop to 0.1221 was the input protocol, not a
+better model.
 
 **M2, M3, M4:** re-run full-dev prediction with the updated
 `scripts/evaluate.py` (it records `"dev_input": "Franco_clean"`), then run the

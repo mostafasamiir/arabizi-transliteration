@@ -129,3 +129,21 @@ def test_m1_numbers_keep_their_value_even_with_a_wrong_dictionary():
     assert m.predict(["1,250,000"])[0] == digits("1") + chr(0x060C) + digits("250") + chr(0x060C) + digits("000")
     # An Arabizi word made of digits and an apostrophe still uses the dictionary.
     assert m.predict(["7'2"])[0] == "حق"
+
+
+def test_m1_keeps_word_final_tanween():
+    # Regression: split_token used to treat a final tanween as punctuation, so
+    # M1 learned and wrote "jdA" for "jdAF" (FAQ Q3: tashkeel is scored).
+    from src.models.ngram_baseline import split_token
+    gedan = "جدا" + chr(0x064B)
+    assert split_token(gedan + ".") == ("", gedan, ".")
+    assert split_token("«" + gedan + "»") == ("«", gedan, "»")
+    cfg = {"dictionary": {"min_count": 1, "min_share": 0.3},
+           "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10}}
+    m = NgramBaseline(cfg)
+    m.fit([("tamam gedan.", "تمام " + gedan + ".")] * 3 + [("kwayes gedan", "كويس " + gedan)] * 2)
+    assert m.dictionary["gedan"] == gedan
+    assert m.predict(["helw gedan."])[0].endswith(gedan + ".")
+    # The plain spelling is still learned where it is the frequent one.
+    m.fit([("gedan", "جدا")] * 5 + [("gedan", gedan)] * 2)
+    assert m.dictionary["gedan"] == "جدا"

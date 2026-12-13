@@ -1,6 +1,8 @@
 """
-Score dev predictions on full dev (official), the test-like subset, and the
-rows that copy removal did not touch.
+Score dev predictions on full dev (official) and three diagnostic views:
+the test-like subset (FAQ rules), the matched-structure subset (TA: content
+corresponds line by line and blank lines match exactly), and the rows that
+copy removal did not touch.
 
 The Project FAQ says the hidden test set has no Latin words in the Arabic
 (Q1), no Arabic words in the Franco (Q2), and every Franco number written with
@@ -38,7 +40,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.evaluation.metrics import corpus_metrics  # noqa: E402
 from src.preprocessing.cleaner import clean_franco  # noqa: E402
-from src.preprocessing.noise import faq_exclusion_reason  # noqa: E402
+from src.preprocessing.noise import faq_exclusion_reason, structure_matches  # noqa: E402
 
 
 class StaleFile(ValueError):
@@ -50,7 +52,25 @@ def load_dev(rows_dev: Path) -> dict:
     d = pq.read_table(rows_dev, columns=["ID", "Franco", "Franco_clean", "Egyptian"]).to_pydict()
     d["reason"] = [faq_exclusion_reason(f, e) for f, e in zip(d["Franco_clean"], d["Egyptian"])]
     d["untouched"] = [clean_franco(raw) == fc for raw, fc in zip(d["Franco"], d["Franco_clean"])]
+    d["matched"] = [structure_matches(f, e) for f, e in zip(d["Franco_clean"], d["Egyptian"])]
     return d
+
+
+DATA_VERSION = "Kaggle dataset version 2 (course-notes cleaning; 2,901 dev rows)"
+
+
+def write_manifest(dev: dict, path: Path) -> None:
+    """Save the row IDs of every view, so every model is compared on the same rows."""
+    ids = dev["ID"]
+    views = {
+        "full_dev": ids,
+        "test_like": [i for i, r in zip(ids, dev["reason"]) if not r],
+        "matched_structure": [i for i, m in zip(ids, dev["matched"]) if m],
+        "untouched_by_p7": [i for i, u in zip(ids, dev["untouched"]) if u],
+    }
+    path.write_text(json.dumps({"data_version": DATA_VERSION,
+                                "counts": {k: len(v) for k, v in views.items()},
+                                "views": views}, indent=1), encoding="utf-8")
 
 
 def exclusions(rows_dev: Path) -> dict:
@@ -97,6 +117,7 @@ def score_file(path: Path, dev: dict, allow_raw: bool = False) -> dict:
         "full_dev": score(t, list(range(n))),
         "test_like": score(t, [k for k in range(n) if not dev["reason"][k]]),
         "untouched_by_p7": score(t, [k for k in range(n) if dev["untouched"][k]]),
+        "matched_structure": score(t, [k for k in range(n) if dev["matched"][k]]),
     }
 
 
@@ -108,6 +129,7 @@ def main() -> int:
     parser.add_argument("--dev", default="data/processed/rows_dev.parquet")
     parser.add_argument("--allow-raw", action="store_true", help="also score files predicted from raw Franco")
     parser.add_argument("--out", default=None, help="optional JSON output")
+    parser.add_argument("--manifest", default=None, help="optional JSON with the row IDs of every view")
     args = parser.parse_args()
 
     paths = sorted({Path(p) for pattern in args.predictions for p in glob.glob(pattern)})
@@ -118,7 +140,10 @@ def main() -> int:
     reasons = Counter(r for r in dev["reason"] if r)
     print(f"Test-like subset leaves out {sum(reasons.values()):,} of {len(dev['ID']):,} dev rows: "
           + ", ".join(f"{n} {r}" for r, n in reasons.most_common()))
-    print(f"Rows untouched by copy removal (P7): {sum(dev['untouched']):,}")
+    print(f"Rows untouched by copy removal (P7): {sum(dev['untouched']):,}; "
+          f"rows with matched line structure (TA): {sum(dev['matched']):,}")
+    if args.manifest:
+        write_manifest(dev, Path(args.manifest))
 
     results = []
     for p in paths:
@@ -127,10 +152,10 @@ def main() -> int:
         except StaleFile as err:
             print(f"REJECTED {p.name}: {err}")
     if results:
-        print(f"\n{'run':<36} {'input':<22} {'full dev CER':>12} {'test-like CER':>13} {'untouched CER':>13}")
-        for r in sorted(results, key=lambda r: r["test_like"]["cer"]):
-            print(f"{r['run_name']:<36} {r['input']:<22} {r['full_dev']['cer']:>12.4f} "
-                  f"{r['test_like']['cer']:>13.4f} {r['untouched_by_p7']['cer']:>13.4f}")
+        print(f"\n{'run':<36} {'full dev':>9} {'test-like':>10} {'matched':>8} {'untouched':>10}   (CER)")
+        for r in sorted(results, key=lambda r: r["matched_structure"]["cer"]):
+            print(f"{r['run_name']:<36} {r['full_dev']['cer']:>9.4f} {r['test_like']['cer']:>10.4f} "
+                  f"{r['matched_structure']['cer']:>8.4f} {r['untouched_by_p7']['cer']:>10.4f}")
     if args.out:
         Path(args.out).write_text(json.dumps({"excluded_rows": dict(reasons), "runs": results},
                                              ensure_ascii=False, indent=2), encoding="utf-8")
