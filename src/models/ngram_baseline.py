@@ -121,27 +121,128 @@ def map_punct(text: str) -> str:
     return "".join(PUNCT_MAP.get(ch, ch) for ch in text)
 
 
-def count_word_pairs(chunks: Iterable[Tuple[str, str]], lower: bool = True) -> Counter:
+# Franco often writes an attached Arabic prefix as its own word ("el nas" for
+# AlnAs, "w enta" for wAnt). These are the standalone forms and the Arabic
+# prefix each one stands for; chains combine ("w el" = wAl).
+PREFIX_WORDS = {
+    "el": "ال", "il": "ال",
+    "w": "و", "we": "و", "wa": "و",
+    "b": "ب", "be": "ب", "bi": "ب",
+    "l": "ل", "le": "ل", "li": "ل", "lel": "لل",
+    "f": "ف", "fa": "ف",
+    "bel": "بال", "wel": "وال", "fel": "فال",
+}
+ALIGNMENTS = ("equal", "prefix")
+
+
+def join_prefix(prefix: str, word: str) -> str:
     """
-    Count (franco core lowercased, arabic core) pairs from chunks whose two
-    sides have the same number of words.
+    Attach an Arabic prefix to a word, with the one spelling rule that
+    matters here: l + al- is written ll- (l el-shabab -> llshbAb).
+    """
+    if prefix.endswith("ل") and word.startswith("ال"):
+        return prefix + word[1:]
+    return prefix + word
+
+
+def strip_prefix(word: str, prefix: str) -> "str | None":
+    """
+    The word without its Arabic prefix, or None if it doesn't start with it.
+    Diacritics on the prefix letters go with the prefix (waHatY with a
+    fatha on the w -> HatY, not an orphan fatha). Accepts the ll- spelling
+    of l + al-.
+    """
+    for p in {prefix, prefix.replace("لال", "لل")}:
+        i = 0
+        for letter in p:
+            if i >= len(word) or word[i] != letter:
+                break
+            i += 1
+            while i < len(word) and _LEADING_MARKS.fullmatch(word[i]):
+                i += 1
+        else:
+            rest = word[i:]
+            return rest if rest and not _LEADING_MARKS.fullmatch(rest[0]) else None
+    return None
+
+
+def _merge_prefix_words(words: Sequence[str]) -> List[Tuple[str, str]]:
+    """
+    (Franco word, Arabic prefix it carries) after joining standalone prefix
+    words to the next word: ["w", "el", "nas"] -> [("nas", "wAl")].
+    A prefix word at the end of the chunk stays a word of its own.
+    """
+    units: List[Tuple[str, str]] = []
+    prefix, i = "", 0
+    while i < len(words):
+        w = words[i]
+        if w.lower() in PREFIX_WORDS and i + 1 < len(words):
+            prefix += PREFIX_WORDS[w.lower()]
+            i += 1
+            continue
+        units.append((w, prefix))
+        prefix = ""
+        i += 1
+    return units
+
+
+def count_word_pairs(chunks: Iterable[Tuple[str, str]], lower: bool = True,
+                     alignment: str = "equal", attached: "Counter | None" = None) -> Counter:
+    """
+    Count (franco core lowercased, arabic core) pairs from aligned chunks.
+
+    alignment="equal": only chunks whose two sides have the same number of
+    words, paired by position (28% of the training chunks).
+    alignment="prefix": also chunks that become equal once standalone prefix
+    words are joined to the next word ("el nas" ~ AlnAs). The Arabic word must
+    start with that prefix; the pair learned is the word without it
+    (nas ~ nAs), which the prefix joiner puts back at prediction time. A
+    chunk with any prefix that does not match is skipped whole.
 
     >>> c = count_word_pairs([("ana 3ayza aroo7.", "أنا عايزة أروح."), ("w enta", "وأنت")])
     >>> c[("3ayza", "عايزة")], c[("aroo7", "أروح")], len(c)
     (1, 1, 3)
+    >>> c = count_word_pairs([("w el nas gom", "والناس جم")], alignment="prefix")
+    >>> c[("nas", "ناس")], c[("gom", "جم")]
+    (1, 1)
     """
+    if alignment not in ALIGNMENTS:
+        raise ValueError(f"alignment must be one of {ALIGNMENTS}, got {alignment!r}")
     counts: Counter = Counter()
+
+    def add(f: str, a: str) -> None:
+        f_core = split_token(f)[1]
+        if lower:
+            f_core = f_core.lower()
+        a_core = split_target_token(a)[1]
+        if f_core and a_core:
+            counts[(f_core, a_core)] += 1
+
     for fr, ar in chunks:
         fw, aw = fr.split(), ar.split()
-        if len(fw) != len(aw):
+        if len(fw) == len(aw):
+            for f, a in zip(fw, aw):
+                add(f, a)
             continue
-        for f, a in zip(fw, aw):
-            f_core = split_token(f)[1]
-            if lower:
-                f_core = f_core.lower()
-            a_core = split_target_token(a)[1]
-            if f_core and a_core:
-                counts[(f_core, a_core)] += 1
+        if alignment != "prefix" or len(fw) < len(aw):
+            continue
+        units = _merge_prefix_words(fw)
+        if len(units) != len(aw):
+            continue
+        pairs = []
+        for (f, prefix), a in zip(units, aw):
+            if prefix:
+                rest = strip_prefix(split_target_token(a)[1], prefix)
+                if rest is None:
+                    pairs = None
+                    break
+                a = rest
+            pairs.append((f, a))
+        for f, a in pairs or []:
+            add(f, a)
+        if pairs and attached is not None:
+            # Each standalone prefix word that really attached in this chunk.
+            attached.update(w.lower() for k, w in enumerate(fw[:-1]) if w.lower() in PREFIX_WORDS)
     return counts
 
 
@@ -161,10 +262,17 @@ class NgramBaseline:
     def __init__(self, config: dict):
         self.config = config
         self.dictionary: Dict[str, str] = {}
+        self.attach_words: List[str] = []         # learned in fit() (prefix alignment)
         # Lowercasing ablation (INTERFACES.md §4): by default Franco words are
         # looked up lowercased ("Ana" and "ana" share one entry);
         # case_sensitive keeps them apart. F1 always works on lowercase letters.
         self.case_sensitive = bool(config.get("dictionary", {}).get("case_sensitive", False))
+        # Which chunks the dictionary learns from (count_word_pairs): "equal"
+        # word counts only, or also chunks that line up once standalone prefix
+        # words (el, w, b, l, f) are joined to the next word.
+        self.alignment = config.get("dictionary", {}).get("alignment", "equal")
+        if self.alignment not in ALIGNMENTS:
+            raise ValueError(f"dictionary.alignment must be one of {ALIGNMENTS}, got {self.alignment!r}")
         ng = config.get("char_ngrams", {})
         self.mapper = CharNgramMapper(
             max_n=ng.get("max_n", 4),
@@ -188,7 +296,21 @@ class NgramBaseline:
         Build the dictionary and the F1 table from (Franco, Arabic) chunks.
         Returns counts for the run report.
         """
-        counts = count_word_pairs(chunks, lower=not self.case_sensitive)
+        attached: Counter = Counter()
+        counts = count_word_pairs(chunks, lower=not self.case_sensitive, alignment=self.alignment,
+                                  attached=attached)
+        # A standalone prefix word is joined to the next word at prediction
+        # time only if training saw it attach more often than stand alone as
+        # a word of its own (el, w, il, bi, l, li attach; fel usually means
+        # "fy al-", so the data decides) and at least 100 times.
+        standalone: Counter = Counter()
+        for (f, _), n in counts.items():
+            # lowercased like the attached counts, also when the dictionary
+            # itself keeps case (Il, IL and il are one prefix word)
+            if f.lower() in PREFIX_WORDS:
+                standalone[f.lower()] += n
+        self.attach_words = sorted(w for w in PREFIX_WORDS
+                                   if attached[w] >= 100 and attached[w] > standalone[w])
         by_franco: Dict[str, Counter] = defaultdict(Counter)
         for (f, a), n in counts.items():
             by_franco[f][a] += n
@@ -300,6 +422,16 @@ class NgramBaseline:
         group = self.join_words(words)
         return map_punct(lead) + group + self._trail(group, trail)
 
+    @staticmethod
+    def _attach(prefix: str, out: str) -> str:
+        """Put an Arabic prefix on a translated word, after any opening punctuation."""
+        i = 0
+        while i < len(out) and not ("\u0621" <= out[i] <= "\u064a"):
+            i += 1
+        if i == len(out):
+            return prefix + out
+        return out[:i] + join_prefix(prefix, out[i:])
+
     def predict(self, rows: Sequence[str]) -> List[str]:
         """
         Raw Franco rows → Arabic rows (same length and order). Always returns
@@ -313,8 +445,20 @@ class NgramBaseline:
             lines = []
             for line in clean_franco(row).split("\n"):
                 words = []
-                for token in line.split(" ") if line else []:
-                    words.append(self.translate_token(token, cache))
+                tokens = line.split(" ") if line else []
+                prefix = ""
+                for k, token in enumerate(tokens):
+                    if (token.lower() in self.attach_words and k + 1 < len(tokens)
+                            and re.search("[A-Za-z0-9]", tokens[k + 1])):
+                        # attached to the next word; l + al- contracts to ll- also
+                        # when both are standalone words (l el nas -> llnAs)
+                        prefix = join_prefix(prefix, PREFIX_WORDS[token.lower()])
+                        continue
+                    out = self.translate_token(token, cache)
+                    if prefix:
+                        out = self._attach(prefix, out)
+                        prefix = ""
+                    words.append(out)
                 lines.append(self.join_words(words))
             out_rows.append(to_arabic_digits("\n".join(lines)))
         return out_rows
@@ -348,7 +492,8 @@ class NgramBaseline:
         """Checkpoint folder (§7.2): weights.json (lookup tables) + config.yaml."""
         folder = Path(folder)
         folder.mkdir(parents=True, exist_ok=True)
-        weights = {"dictionary": self.dictionary, "char_ngrams": self.mapper.to_dict()}
+        weights = {"dictionary": self.dictionary, "char_ngrams": self.mapper.to_dict(),
+                   "attach_words": self.attach_words}
         (folder / "weights.json").write_text(json.dumps(weights, ensure_ascii=False), encoding="utf-8")
         (folder / "config.yaml").write_text(
             yaml.safe_dump(self.config, allow_unicode=True, sort_keys=False), encoding="utf-8")
@@ -360,5 +505,6 @@ class NgramBaseline:
         model = cls(config)
         weights = json.loads((folder / "weights.json").read_text(encoding="utf-8"))
         model.dictionary = weights["dictionary"]
+        model.attach_words = weights.get("attach_words", [])
         model.mapper = CharNgramMapper.from_dict(weights["char_ngrams"])
         return model

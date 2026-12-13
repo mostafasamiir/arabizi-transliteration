@@ -243,3 +243,79 @@ def test_m1_hyphen_group_keeps_prefix_attachment_and_protects_letters_and_codes(
         assert m.hyphen_parts(token) == [token]
     # A capitalised Arabizi word is still split
     assert m.hyphen_parts("El-kalam") == ["El", "kalam"]
+
+
+def test_prefix_alignment_learns_from_chunks_with_standalone_prefixes():
+    import pytest
+    from src.models.ngram_baseline import _merge_prefix_words, count_word_pairs
+    assert _merge_prefix_words(["w", "el", "nas", "gom"]) == [("nas", "وال"), ("gom", "")]
+    assert _merge_prefix_words(["ana", "w"]) == [("ana", ""), ("w", "")]       # trailing prefix word stays
+    chunks = [("el nas gom", "الناس جم"), ("lel bet", "للبيت")]
+    assert count_word_pairs(chunks) == {}                                       # "equal" skips both
+    c = count_word_pairs(chunks, alignment="prefix")
+    assert c == {("nas", "ناس"): 1, ("gom", "جم"): 1, ("bet", "بيت"): 1}
+    # a prefix that the Arabic word doesn't start with: the whole chunk is skipped
+    assert count_word_pairs([("el nas gom", "ناس جم")], alignment="prefix") == {}
+    with pytest.raises(ValueError):
+        count_word_pairs([], alignment="dp")
+    # end to end: the joiner puts the prefix back at prediction time
+    cfg = {"dictionary": {"min_count": 1, "min_share": 0.3, "alignment": "prefix"},
+           "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10},
+           "output": {"attach_prefixes": ["ال", "و"]}}
+    m = NgramBaseline(cfg)
+    m.fit([("el nas gom", "الناس جم")] * 3 + [("el", "ال")] * 3)
+    assert m.predict(["el nas"])[0] == "الناس"
+
+
+def test_prefix_stripping_takes_the_prefix_diacritics_along():
+    # Training IDs 1707, 3615: a vowelled prefix used to leave an orphan mark.
+    from src.models.ngram_baseline import count_word_pairs, join_prefix, strip_prefix
+    fatha, kasra = chr(0x064E), chr(0x0650)
+    hatta = "ح" + fatha + "ت" + fatha + "ى"
+    assert strip_prefix("و" + fatha + hatta, "و") == hatta
+    assert strip_prefix("للناس", "لال") == "ناس"                    # l + al- written ll-
+    assert strip_prefix("و" + fatha, "و") is None                   # nothing left but a mark
+    c = count_word_pairs([("w 7atta", "و" + fatha + hatta)], alignment="prefix")
+    assert c == {("7atta", hatta): 1}
+    assert join_prefix("ل", "الشباب") == "للشباب" and join_prefix("و", "الناس") == "والناس"
+
+
+def test_learned_prefix_words_attach_at_prediction(tmp_path):
+    # Dev 2699 "l el-shabab", 254151 "il hind"; "fel" mostly means "fy al-" and stays a word.
+    cfg = {"dictionary": {"min_count": 1, "min_share": 0.3, "alignment": "prefix"},
+           "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10},
+           "output": {"attach_prefixes": ["ال", "و"]}}
+    m = NgramBaseline(cfg)
+    chunks = ([("il hind kbera", "الهند كبيرة")] * 120 + [("l el nas", "للناس")] * 120
+              + [("fel beet", "في البيت")] * 200 + [("el-shabab", "الشباب")] * 3)
+    m.fit(chunks)
+    assert "il" in m.attach_words and "l" in m.attach_words and "fel" not in m.attach_words
+    assert m.predict(["il hind"])[0] == "الهند"
+    assert m.predict(["l el-shabab"])[0] == "للشباب"
+    assert m.predict(['l "el-shabab'])[0] == '"للشباب'
+    assert m.predict(["fel"])[0] == "في"
+    m.save(tmp_path / "ckpt")
+    assert NgramBaseline.load(tmp_path / "ckpt").attach_words == m.attach_words
+
+
+def test_chained_standalone_prefixes_contract_and_case_insensitive_stats():
+    base = {"dictionary": {"min_count": 1, "min_share": 0.3, "alignment": "prefix"},
+            "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10},
+            "output": {"attach_prefixes": ["ال", "و"]}}
+    m = NgramBaseline(base)
+    m.fit([("w el nas", "والناس")] * 120 + [("l el bet", "للبيت")] * 120 + [("nas bet", "ناس بيت")] * 3)
+    assert {"w", "el", "l"} <= set(m.attach_words)
+    # l + al- contracts to ll- also when both are standalone words
+    assert m.predict(["l el nas"])[0] == "للناس"
+    assert m.predict(["w l el nas"])[0] == "وللناس"
+    assert m.predict(["l el bet"])[0] == "للبيت"
+    assert m.predict(["w el nas"])[0] == "والناس"
+    # Prefix statistics ignore case even when the dictionary keeps it:
+    # 120 attached "il" vs 200 standalone "Il"/"IL" -> not attached.
+    cased = {**base, "dictionary": {**base["dictionary"], "case_sensitive": True}}
+    chunks = ([("il hind kbera", "الهند كبيرة")] * 120
+              + [("Il", "إيل")] * 100 + [("IL", "إيل")] * 100)
+    for cfg in (base, cased):
+        mm = NgramBaseline(cfg)
+        mm.fit(chunks)
+        assert "il" not in mm.attach_words
