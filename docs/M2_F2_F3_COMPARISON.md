@@ -20,9 +20,9 @@ The Franco vocabulary has **257 symbols** and the Arabic target vocabulary has *
 
 For example, F2 represents a character by a 257-position one-hot vector. F3 represents it with 128 learned numbers. The **128** is fixed by the configuration; the actual decimal values are learned during training and are stored in the checkpoint. The total parameter count is for the whole model, not just the character representation.
 
-## Full development-set results
+## Tuning-run comparison
 
-Both best checkpoints were scored on the same **2,901 rows** from Kaggle dataset version 2. Lower CER and WER are better.
+F2 and F3 were trained on the same **200,000-chunk tuning subset**. Both best checkpoints were then scored on the same **2,901 full-dev rows** from Kaggle dataset version 2. Lower CER and WER are better.
 
 | Feature | Character representation | CER | WER | Entire rows exactly correct |
 |---|---|---:|---:|---:|
@@ -40,6 +40,16 @@ F3 made **2,761 fewer character errors** and **1,575 fewer word errors** than F2
 
 The runs used the same training configuration and stopping procedure, but they did not use the same number of steps or training time. F3's best checkpoint came later, so present this as a comparison of the runs, not a strict equal-time comparison.
 
+## M2 F3 trained on the full training pool
+
+After the tuning comparison, the F3 setup was trained for one pass over all **6,523,898 training chunks**. Training stopped at 101,939 steps (one epoch); the best checkpoint was step 100,000, selected using `dev_small` CER. It took 203.55 minutes.
+
+| Run | Full-dev CER | Full-dev WER | Exact rows | Character errors | Word errors |
+|---|---:|---:|---:|---:|---:|
+| M2 + F3, full training | **10.9672%** | **22.4178%** | 2 / 2,901 | 629,627 | 219,515 |
+
+Compared with the F3 tuning run, full training lowered CER from 11.2175% to 10.9672% and WER from 23.1468% to 22.4178%. Exact matches stayed low (2 rows for the full-trained model). This full-trained score is the M2 result to use in the final comparison with M3 and M4. Do not compare it as an equal-data training run against the F2 tuning score above.
+
 ## Simple explanation for the TA
 
 > We tested two ways to represent Franco characters, while keeping the M2 model the same. F2 uses one-hot vectors; F3 learns character embeddings. We scored both best checkpoints on the same 2,901-row development set. F3 was slightly better in CER and WER, but it trained longer, so the result is a small advantage in these runs rather than proof that F3 is always better.
@@ -54,4 +64,5 @@ The runs used the same training configuration and stopping procedure, but they d
 
 - F2: `m2_f2_2026-12-11_tune`; best checkpoint chosen by `dev_small` CER, then scored on full dev.
 - F3: `m2_f3_2026-12-12_tune`; best checkpoint chosen by `dev_small` CER, then scored on full dev.
+- Full-trained F3: `m2_f3_2026-12-12_full`; one pass over the full training chunk pool; best checkpoint chosen by `dev_small` CER, then scored on full dev.
 - Vocabulary sizes and parameter counts are from the Kaggle training logs and vocabulary-build report.
