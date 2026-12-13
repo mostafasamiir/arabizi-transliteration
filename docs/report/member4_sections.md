@@ -1,0 +1,123 @@
+# Report sections — Member 4 (Amira El Sayed)
+
+Draft of the five report sections Member 4 owns (`WORKLOAD.md` §2): **M4, inference pipeline, error
+analysis, final selection, demo**. Numbers come from `docs/M4_RESULTS.md`; **[TBD]** marks what waits for
+the other members' prediction files or for test day.
+
+---
+
+## M4: character-level Transformer
+
+**Idea.** M3 reads the Franco left to right with an LSTM. The Transformer (Vaswani et al., 2017) instead lets
+every character look at every other character of the chunk at once (self-attention). For Arabizi this helps
+with symbols whose meaning depends on their neighbours: `2` can be ء, أ or ق, and `el` can be a separate
+word or attached to the next one.
+
+**Architecture** (`src/models/transformer.py`, `configs/transformer.yaml`)
+
+| Part | Setting |
+|---|---|
+| Input | F3 trainable character embeddings (Member 2's `CharEmbedding`) + learned position embeddings |
+| Encoder | 3 layers, 4 attention heads, size 256, feed-forward 1024, dropout 0.1 |
+| Decoder | 3 layers, same sizes; a causal mask stops it from looking at characters it has not written yet |
+| Output | Linear layer over the 258 Arabic characters, cross-entropy with label smoothing 0.1 |
+| Size | 5,990,914 parameters |
+
+It is trained with teacher forcing by the shared trainer (AdamW, learning rate 5e-4, 4,000 warm-up steps,
+mixed precision) and decoded with Member 3's greedy / beam search, so it follows the same model contract as
+M2 and M3 (`INTERFACES.md` §7).
+
+**Fast decoding.** A Transformer decoder normally reprocesses everything written so far at every step. M4
+keeps a cache of each decoder layer's inputs and computes only the newest position, which gives exactly the
+same scores (checked by a test) at a fraction of the cost.
+
+**Result.** One epoch over all 6.52M chunks (101,939 steps, 182 min): **CER 11.42%, WER 21.93%** on full dev.
+M4 beats the baseline clearly, is close to M2 on CER (11.22%) and better on WER (23.15%), and stays behind M3
+(10.55% / 19.04%). The `dev_small` CER had levelled off by the end (11.11% at step 100,000, 11.12% at the end).
+Likely reasons M4 does not beat M3 at the same one-epoch budget: Transformers usually need more data or more
+steps than LSTMs to reach their best, and M4 uses only F3, while M3 also gets F4 word features.
+
+---
+
+## Inference pipeline
+
+The same code is used for evaluation, test day and the demo (`src/inference/predictor.py`):
+
+1. **Load** — `Predictor.load(folder)` reads the checkpoint folder, recognises the model (M1 by its
+   `weights.json`, M2–M4 by `model.name` in `config.yaml`) and loads it on the GPU if there is one.
+2. **Clean** — the same cleaning as training (Member 1, `INTERFACES.md` §4).
+3. **Chunk** — each row is cut into chunks of at most 256 characters along line and sentence boundaries.
+4. **Predict in batches** — chunks from all rows are sorted by length and decoded 64 at a time.
+5. **Join** — chunk outputs go back to their rows in order, with the original line breaks; Latin digits
+   become Arabic-Indic digits (٠–٩).
+
+`scripts/predict.py` turns `test.csv` into the submission file and then re-opens it and checks:
+columns `ID, Egyptian`; same rows and IDs in the same order as `test.csv`; no empty predictions; same number
+of lines per row as the cleaned Franco; no 0–9 digits; readable Arabic. It prints PASS/FAIL for each.
+
+**Timing (3-hour rule).** Full dev (2,901 rows, about 5.7 million characters) on a T4: M4 beam 82 min,
+M3 beam 27.9 min, M3 greedy 2.1 min. All fit the limit for a test set of about the same size.
+
+---
+
+## Error analysis
+
+`src/evaluation/error_analysis.py` lines up each prediction with its reference character by character (the
+same edit distance as CER) and puts every replaced or deleted reference character into a category: the
+letters behind the Arabizi digits (`2`, `3`, `5`, `6`, `7`, `8/9`), hamza, taa marbuta, alef maqsura,
+diacritics, Latin letters, digits, spaces and line breaks. It also reports CER by row length, the most
+common confusions and (with the training vocabulary) seen vs unseen words. `notebooks/05_error_analysis.ipynb`
+runs it on every model's dev predictions.
+
+**Main findings (M4, full dev)**
+
+1. **About half of the errors are in the data, not the model.** In 223 rows (7.7%) the reference contains
+   text that is not in the Franco (e.g. a full Arabic paragraph for a short Franco list). These rows hold
+   45% of all character errors; without them M4's CER is 7.5%. This is also the main reason long rows
+   (≥ 3,100 characters) have 16.6% CER against 6–8% for the others.
+2. **Latin words are always wrong (100%).** References keep English as written (`PM2.5`), the model
+   transliterates it (`بي إم ٢.٥`).
+3. **Diacritics (42.5%) and hamza forms (17.2%) are the hardest Arabic characters**: nothing in the Franco
+   marks them.
+4. **The Arabizi digits are mostly learned**: ع (`3`) 8.9% and ح (`7`) 9.3% error, close to ordinary letters.
+5. **Spelling variants matter little**: normalizing ى/ي, أ/إ/آ/ا and diacritics only lowers CER from 11.4% to
+   11.0% (diagnostic only).
+
+**[TBD: the same tables for M1–M3 from notebook 05, once their `*_predictions.parquet` files are shared.]**
+
+**F6 (word embeddings).** Word2Vec and FastText trained from scratch on 500,000 training chunks (167,131
+words) show why character models win: one word has many spellings (`7aga`/`haga`, `3ayz`/`3ayez`,
+`ana`/`Ana`). Word2Vec groups words by meaning (`3ayz` ≈ `m7tag` "need"); FastText groups them by spelling
+(`3ayz` ≈ `3ayzny`, `3ayzha`).
+
+---
+
+## Final selection
+
+| Model | CER | WER | Dev decoding time |
+|---|---:|---:|---:|
+| M1 n-gram baseline | ≈ 14.9% | [TBD] | [TBD] |
+| M2 BiLSTM-CTC (F3) | 11.22% | 23.15% | [TBD] |
+| **M3 Seq2Seq + attention (F3+F4), beam 5** | **10.55%** | **19.04%** | 27.9 min |
+| M4 Transformer (F3), beam 5 | 11.42% | 21.93% | 82 min |
+
+**Choice: M3 with beam search** (`m3_f3f4_2026-12-12_full`), the lowest CER and WER on full dev, and fast
+enough (about 0.58 s per row). If the test set were large enough to break the 3-hour rule, M3 greedy
+(10.77%) is the fallback: `python scripts/predict.py --checkpoint <M3 run> --greedy`.
+
+**[TBD: test-set size, decoding time and the final submission file name on test day.]**
+
+---
+
+## Demo
+
+`demo/app.py` is a small web page (Gradio):
+
+```
+python demo/app.py --checkpoint checkpoints/<run>            # add --greedy for faster answers
+```
+
+The user types Arabizi (one sentence or a paragraph with line breaks) and gets Arabic script, plus the model
+name and the time taken. It uses the same `Predictor` as test day, so the demo shows exactly what the
+submitted model does. Example inputs are built in (`ana 3ayza aroo7 el gam3a`, `enta 3amel eh?`, …).
+**[TBD: screenshot of the demo with the final model.]**
