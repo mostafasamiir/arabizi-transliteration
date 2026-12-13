@@ -50,7 +50,7 @@ After the tuning comparison, the F3 setup was trained for one pass over all **6,
 
 Compared with the F3 tuning run, full training lowered CER from 11.2175% to 10.9672% and WER from 23.1468% to 22.4178%. Exact matches stayed low (2 rows for the full-trained model). This full-trained score is the M2 result to use in the final comparison with M3 and M4. Do not compare it as an equal-data training run against the F2 tuning score above.
 
-## Simple explanation for the TA
+## Simple explanation
 
 > We tested two ways to represent Franco characters, while keeping the M2 model the same. F2 uses one-hot vectors; F3 learns character embeddings. We scored both best checkpoints on the same 2,901-row development set. F3 was slightly better in CER and WER, but it trained longer, so the result is a small advantage in these runs rather than proof that F3 is always better.
 
