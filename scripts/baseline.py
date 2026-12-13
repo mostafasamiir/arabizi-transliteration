@@ -11,10 +11,9 @@ Writes (INTERFACES.md §7.2, §8.3, §8.4):
     experiments/results/<run_name>.json
     experiments/results/<run_name>_predictions.parquet
 
-Scoring: until Member 2's src/evaluation/metrics.py exists, CER / WER / exact
-match are computed here with the §8.1 definitions (rapidfuzz edit distance,
-totals over the whole set) and the results file is marked "provisional".
-Re-score with scripts/evaluate.py once metrics.py is merged.
+Scoring: the official src/evaluation/metrics.py (corpus_metrics), the same
+function scripts/evaluate.py uses for M2-M4. evaluate.py itself cannot load
+M1 (it has no checkpoint loader for a non-neural model), so M1 is scored here.
 """
 
 from __future__ import annotations
@@ -29,11 +28,11 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import yaml
-from rapidfuzz.distance import Levenshtein
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.evaluation.metrics import corpus_metrics  # noqa: E402
 from src.models.ngram_baseline import NgramBaseline  # noqa: E402
 
 
@@ -50,17 +49,14 @@ def read_chunks(path: Path, max_chunks: int):
             yield fr, ar
 
 
-def provisional_scores(predictions, references) -> dict:
-    """CER, WER and exact match exactly as defined in INTERFACES.md §8.1."""
-    char_edits = sum(Levenshtein.distance(p, r) for p, r in zip(predictions, references))
-    char_total = sum(len(r) for r in references)
-    word_edits = sum(Levenshtein.distance(p.split(), r.split()) for p, r in zip(predictions, references))
-    word_total = sum(len(r.split()) for r in references)
-    exact = sum(p == r for p, r in zip(predictions, references)) / len(references)
+def official_scores(ids, predictions, references) -> dict:
+    """CER, WER and exact match from the official metrics (INTERFACES.md §8.1)."""
+    m = corpus_metrics(references, predictions, reference_ids=ids, prediction_ids=ids)
     return {
-        "dev_cer": round(char_edits / char_total, 4),
-        "dev_wer": round(word_edits / word_total, 4),
-        "dev_exact_match": round(exact, 4),
+        "dev_cer": round(m["cer"], 4),
+        "dev_wer": round(m["wer"], 4),
+        "dev_exact_match": round(m["exact_match"], 4),
+        "exact_matches": m["exact_matches"],
     }
 
 
@@ -93,7 +89,7 @@ def main() -> int:
     t = time.time()
     predicted = model.predict(dev["Franco"])
     predict_s = time.time() - t
-    scores = provisional_scores(predicted, dev["Egyptian"])
+    scores = official_scores(dev["ID"], predicted, dev["Egyptian"])
 
     results_dir = Path("experiments/results")
     results_dir.mkdir(parents=True, exist_ok=True)
@@ -104,17 +100,18 @@ def main() -> int:
     result = {
         "run_name": run_name, "owner": "Member 1", "model": "M1", "features": "F1",
         "train_data": f"first {cfg['data']['max_chunks']:,} chunks of chunks_train",
-        "train_steps": 0, **scores,
+        "train_steps": 0,
+        **{k: v for k, v in scores.items() if k.startswith("dev_")},
         "train_time_min": round(build_min, 1),
         "checkpoint_path": str(ckpt).replace("\\", "/"),
         "config_path": args.config.replace("\\", "/"),
-        "notes": (f"PROVISIONAL scores (computed in scripts/baseline.py with the §8.1 definitions; "
-                  f"re-score with metrics.py). Split: {dev_path.name} ({len(predicted)} rows). "
+        "notes": (f"Official metrics (src/evaluation/metrics.py). Split: {dev_path.name} "
+                  f"({len(predicted)} rows, {scores['exact_matches']} exact). "
                   f"Predict time {predict_s:.1f} s. {fit_stats}"),
     }
     (results_dir / f"{run_name}.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"{dev_path.name}: CER {scores['dev_cer']:.4f} · WER {scores['dev_wer']:.4f} · "
-          f"exact {scores['dev_exact_match']:.4f}  (predict {predict_s:.1f} s, provisional metrics)")
+          f"exact {scores['exact_matches']}/{len(predicted)}  (predict {predict_s:.1f} s, official metrics)")
     print(f"Results: {results_dir / (run_name + '.json')}")
     return 0
 

@@ -38,7 +38,7 @@ from typing import Dict, Iterable, List, Sequence, Tuple
 import yaml
 
 from src.features.char_ngrams import PUNCT_MAP, CharNgramMapper
-from src.preprocessing.cleaner import clean_franco
+from src.preprocessing.cleaner import clean_franco, to_arabic_digits
 
 # A token = leading punctuation + core + trailing punctuation. \w covers Latin
 # and Arabic letters and digits; the apostrophe is part of Arabizi words (3').
@@ -177,6 +177,8 @@ class NgramBaseline:
         """
         Raw Franco rows → Arabic rows (same length and order). Always returns
         a string per row; line breaks and empty lines are kept in place.
+        Digits come out Arabic-Indic (INTERFACES.md §4 rule P6), also when a
+        number token is copied through unchanged.
         """
         cache: Dict[str, str] = {}
         out_rows = []
@@ -189,7 +191,7 @@ class NgramBaseline:
                         cache[token] = self.translate_word(token)
                     words.append(cache[token])
                 lines.append(self.join_words(words))
-            out_rows.append("\n".join(lines))
+            out_rows.append(to_arabic_digits("\n".join(lines)))
         return out_rows
 
     def join_words(self, words: List[str]) -> str:
