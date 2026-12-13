@@ -121,27 +121,94 @@ def map_punct(text: str) -> str:
     return "".join(PUNCT_MAP.get(ch, ch) for ch in text)
 
 
-def count_word_pairs(chunks: Iterable[Tuple[str, str]], lower: bool = True) -> Counter:
+# Franco often writes an attached Arabic prefix as its own word ("el nas" for
+# AlnAs, "w enta" for wAnt). These are the standalone forms and the Arabic
+# prefix each one stands for; chains combine ("w el" = wAl).
+PREFIX_WORDS = {
+    "el": "ال", "il": "ال",
+    "w": "و", "we": "و", "wa": "و",
+    "b": "ب", "be": "ب", "bi": "ب",
+    "l": "ل", "le": "ل", "li": "ل", "lel": "لل",
+    "f": "ف", "fa": "ف",
+    "bel": "بال", "wel": "وال", "fel": "فال",
+}
+ALIGNMENTS = ("equal", "prefix")
+
+
+def _merge_prefix_words(words: Sequence[str]) -> List[Tuple[str, str]]:
     """
-    Count (franco core lowercased, arabic core) pairs from chunks whose two
-    sides have the same number of words.
+    (Franco word, Arabic prefix it carries) after joining standalone prefix
+    words to the next word: ["w", "el", "nas"] -> [("nas", "wAl")].
+    A prefix word at the end of the chunk stays a word of its own.
+    """
+    units: List[Tuple[str, str]] = []
+    prefix, i = "", 0
+    while i < len(words):
+        w = words[i]
+        if w.lower() in PREFIX_WORDS and i + 1 < len(words):
+            prefix += PREFIX_WORDS[w.lower()]
+            i += 1
+            continue
+        units.append((w, prefix))
+        prefix = ""
+        i += 1
+    return units
+
+
+def count_word_pairs(chunks: Iterable[Tuple[str, str]], lower: bool = True,
+                     alignment: str = "equal") -> Counter:
+    """
+    Count (franco core lowercased, arabic core) pairs from aligned chunks.
+
+    alignment="equal": only chunks whose two sides have the same number of
+    words, paired by position (28% of the training chunks).
+    alignment="prefix": also chunks that become equal once standalone prefix
+    words are joined to the next word ("el nas" ~ AlnAs). The Arabic word must
+    start with that prefix; the pair learned is the word without it
+    (nas ~ nAs), which the prefix joiner puts back at prediction time. A
+    chunk with any prefix that does not match is skipped whole.
 
     >>> c = count_word_pairs([("ana 3ayza aroo7.", "أنا عايزة أروح."), ("w enta", "وأنت")])
     >>> c[("3ayza", "عايزة")], c[("aroo7", "أروح")], len(c)
     (1, 1, 3)
+    >>> c = count_word_pairs([("w el nas gom", "والناس جم")], alignment="prefix")
+    >>> c[("nas", "ناس")], c[("gom", "جم")]
+    (1, 1)
     """
+    if alignment not in ALIGNMENTS:
+        raise ValueError(f"alignment must be one of {ALIGNMENTS}, got {alignment!r}")
     counts: Counter = Counter()
+
+    def add(f: str, a: str) -> None:
+        f_core = split_token(f)[1]
+        if lower:
+            f_core = f_core.lower()
+        a_core = split_target_token(a)[1]
+        if f_core and a_core:
+            counts[(f_core, a_core)] += 1
+
     for fr, ar in chunks:
         fw, aw = fr.split(), ar.split()
-        if len(fw) != len(aw):
+        if len(fw) == len(aw):
+            for f, a in zip(fw, aw):
+                add(f, a)
             continue
-        for f, a in zip(fw, aw):
-            f_core = split_token(f)[1]
-            if lower:
-                f_core = f_core.lower()
-            a_core = split_target_token(a)[1]
-            if f_core and a_core:
-                counts[(f_core, a_core)] += 1
+        if alignment != "prefix" or len(fw) < len(aw):
+            continue
+        units = _merge_prefix_words(fw)
+        if len(units) != len(aw):
+            continue
+        pairs = []
+        for (f, prefix), a in zip(units, aw):
+            if prefix:
+                a_core = split_target_token(a)[1]
+                if not a_core.startswith(prefix) or len(a_core) <= len(prefix):
+                    pairs = None
+                    break
+                a = a_core[len(prefix):]
+            pairs.append((f, a))
+        for f, a in pairs or []:
+            add(f, a)
     return counts
 
 
@@ -165,6 +232,12 @@ class NgramBaseline:
         # looked up lowercased ("Ana" and "ana" share one entry);
         # case_sensitive keeps them apart. F1 always works on lowercase letters.
         self.case_sensitive = bool(config.get("dictionary", {}).get("case_sensitive", False))
+        # Which chunks the dictionary learns from (count_word_pairs): "equal"
+        # word counts only, or also chunks that line up once standalone prefix
+        # words (el, w, b, l, f) are joined to the next word.
+        self.alignment = config.get("dictionary", {}).get("alignment", "equal")
+        if self.alignment not in ALIGNMENTS:
+            raise ValueError(f"dictionary.alignment must be one of {ALIGNMENTS}, got {self.alignment!r}")
         ng = config.get("char_ngrams", {})
         self.mapper = CharNgramMapper(
             max_n=ng.get("max_n", 4),
@@ -188,7 +261,7 @@ class NgramBaseline:
         Build the dictionary and the F1 table from (Franco, Arabic) chunks.
         Returns counts for the run report.
         """
-        counts = count_word_pairs(chunks, lower=not self.case_sensitive)
+        counts = count_word_pairs(chunks, lower=not self.case_sensitive, alignment=self.alignment)
         by_franco: Dict[str, Counter] = defaultdict(Counter)
         for (f, a), n in counts.items():
             by_franco[f][a] += n

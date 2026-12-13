@@ -243,3 +243,25 @@ def test_m1_hyphen_group_keeps_prefix_attachment_and_protects_letters_and_codes(
         assert m.hyphen_parts(token) == [token]
     # A capitalised Arabizi word is still split
     assert m.hyphen_parts("El-kalam") == ["El", "kalam"]
+
+
+def test_prefix_alignment_learns_from_chunks_with_standalone_prefixes():
+    import pytest
+    from src.models.ngram_baseline import _merge_prefix_words, count_word_pairs
+    assert _merge_prefix_words(["w", "el", "nas", "gom"]) == [("nas", "وال"), ("gom", "")]
+    assert _merge_prefix_words(["ana", "w"]) == [("ana", ""), ("w", "")]       # trailing prefix word stays
+    chunks = [("el nas gom", "الناس جم"), ("lel bet", "للبيت")]
+    assert count_word_pairs(chunks) == {}                                       # "equal" skips both
+    c = count_word_pairs(chunks, alignment="prefix")
+    assert c == {("nas", "ناس"): 1, ("gom", "جم"): 1, ("bet", "بيت"): 1}
+    # a prefix that the Arabic word doesn't start with: the whole chunk is skipped
+    assert count_word_pairs([("el nas gom", "ناس جم")], alignment="prefix") == {}
+    with pytest.raises(ValueError):
+        count_word_pairs([], alignment="dp")
+    # end to end: the joiner puts the prefix back at prediction time
+    cfg = {"dictionary": {"min_count": 1, "min_share": 0.3, "alignment": "prefix"},
+           "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10},
+           "output": {"attach_prefixes": ["ال", "و"]}}
+    m = NgramBaseline(cfg)
+    m.fit([("el nas gom", "الناس جم")] * 3 + [("el", "ال")] * 3)
+    assert m.predict(["el nas"])[0] == "الناس"
