@@ -22,7 +22,7 @@
   },
   {
    "name": "on, share >= 0.7",
-   "rules": 63770,
+   "rules": 63769,
    "cer": 0.05644,
    "wer": 0.1482,
    "char_errors": 275518,
@@ -40,11 +40,11 @@
   },
   {
    "name": "on, share >= 0.9",
-   "rules": 39879,
+   "rules": 39878,
    "cer": 0.05694,
-   "wer": 0.15004,
-   "char_errors": 277946,
-   "rows_better": 1934,
+   "wer": 0.15005,
+   "char_errors": 277953,
+   "rows_better": 1933,
    "rows_worse": 45
   }
  ],

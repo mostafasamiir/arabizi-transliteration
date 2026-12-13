@@ -386,7 +386,10 @@ class NgramBaseline:
                 ngram_pairs.append((f, a, n))
 
         self.context_rules = {}
-        if self.use_context and context_chunks is not None:
+        if self.use_context:
+            if context_chunks is None:
+                raise ValueError("dictionary.context is on: fit() needs context_chunks, a second pass "
+                                 "over the same chunks (see scripts/baseline.py), or turn context off")
             self.context_rules = self._learn_context(by_franco, context_chunks)
 
         ngram_pairs.sort(key=lambda x: -x[2])
@@ -410,7 +413,9 @@ class NgramBaseline:
     def _in_context(self, words: Sequence[str], k: int, token: str, out: str) -> str:
         """Re-translate token k if a context rule picks another dictionary spelling."""
         key = words[k]
-        if not key or key not in self.dictionary or len(self.hyphen_parts(token)) > 1:
+        # Numbers keep their value (translate_word copies them); context rules
+        # never touch them, whatever the training data paired them with.
+        if not key or _NUMBER.match(key) or key not in self.dictionary or len(self.hyphen_parts(token)) > 1:
             return out
         lead, _, trail = split_token(token)
         prev, nxt = _neighbours(words, k)
@@ -506,7 +511,8 @@ class NgramBaseline:
         for f, options in by_franco.items():
             total = sum(options.values())
             top = options.most_common(2)
-            if f in self.dictionary and total >= 20 and len(top) > 1 and top[1][1] / total >= 0.15:
+            if (f in self.dictionary and not _NUMBER.match(f) and total >= 20 and len(top) > 1
+                    and top[1][1] / total >= 0.15):
                 ambiguous.add(f)
         before, after = count_context(chunks, ambiguous, lower=not self.case_sensitive,
                                       alignment=self.alignment)
@@ -521,7 +527,7 @@ class NgramBaseline:
                 word = y if side == "<" else x
                 if total >= self.context_min_count and n / total >= self.context_min_share \
                         and a != self.dictionary.get(word):
-                    rules[f"{side}{x}\t{y}"] = [a, round(n / total, 3)]
+                    rules[f"{side}{x}\t{y}"] = [a, n / total]          # full precision
         return rules
 
     def context_choice(self, word: str, prev: str, nxt: str) -> "str | None":

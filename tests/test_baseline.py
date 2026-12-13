@@ -340,3 +340,35 @@ def test_context_rules_pick_the_spelling_the_neighbours_call_for(tmp_path):
     # Switched off, the same model ignores the rules
     m.use_context = False
     assert m.predict(["ba3d el nas"])[0] == "بعد الناس"
+
+
+def test_context_rules_never_touch_numbers_and_need_the_second_pass():
+    import pytest
+    cfg = {"dictionary": {"min_count": 1, "min_share": 0.3, "alignment": "prefix", "context": True},
+           "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10}}
+    two026 = "".join(chr(0x0660 + int(d)) for d in "2026")
+    two025 = "".join(chr(0x0660 + int(d)) for d in "2025")
+    # Deliberately inconsistent training numbers: after "yom", 2026 is paired with 2025.
+    chunks = [("sana 2026", "سنة " + two026)] * 30 + [("yom 2026", "يوم " + two025)] * 25
+    m = NgramBaseline(cfg)
+    m.fit(chunks, context_chunks=chunks)
+    assert not any("2026" in k for k in m.context_rules)
+    assert m.predict(["yom 2026"])[0] == "يوم " + two026
+    assert m.predict(["sana 2026"])[0] == "سنة " + two026
+    # Context on but no second pass: an error, not a model silently trained without rules.
+    with pytest.raises(ValueError):
+        NgramBaseline(cfg).fit(chunks)
+
+
+def test_context_rule_shares_are_full_precision():
+    cfg = {"dictionary": {"min_count": 1, "min_share": 0.3, "alignment": "prefix", "context": True,
+                          "context_min_share": 0.6},
+           "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10},
+           "output": {"attach_prefixes": ["ال"]}}
+    # after "ba3d", "nas" is baED 2 of 3 times: share 0.666..., not rounded
+    chunks = ([("ba3d el nas", "بعض الناس")] * 20 + [("ba3d el nas", "بعد الناس")] * 10
+              + [("ba3d kda", "بعد كدا")] * 40 + [("el nas", "الناس")] * 120)
+    m = NgramBaseline(cfg)
+    m.fit(chunks, context_chunks=chunks)
+    share = m.context_rules[">ba3d\tnas"][1]
+    assert share == 20 / 30
