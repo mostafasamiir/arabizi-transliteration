@@ -263,3 +263,50 @@ def noise_reason(franco_piece: str, egyptian_piece: str) -> Optional[str]:
     if _NUMBER_TOKEN.search(franco_piece) and not _ANY_DIGIT.search(egyptian_piece):
         return NOISE_NUMBER_WORDS
     return None
+
+
+# ---------------------------------------------------------------------------
+# Test-like dev rows (Project FAQ, 2026-12-13)
+# ---------------------------------------------------------------------------
+# The FAQ says the hidden test set has no Latin words left in the Arabic (Q1),
+# no Arabic words in the Franco (Q2), and every Franco number written with
+# digits in the Arabic (Q5). The dev rows that still break one of these rules
+# cannot occur in the test, so the "test-like" dev score leaves them out. It
+# is reported NEXT TO the official full-dev score (INTERFACES.md §8.1), never
+# instead of it.
+
+TEST_LIKE_LATIN = "Latin word in the answer (FAQ Q1)"
+TEST_LIKE_ARABIC = "Arabic script in the Franco (FAQ Q2)"
+TEST_LIKE_NUMBER = "number written as words (FAQ Q5)"
+
+
+def faq_exclusion_reason(franco_clean: str, reference: str) -> Optional[str]:
+    """
+    Why a dev row could not occur in the test set, or None if it could.
+
+    `reference` is the answer as stored (digits are compared in any form).
+    The number check pairs lines when both sides have the same number of
+    non-empty lines, otherwise it looks at the whole row.
+
+    >>> faq_exclusion_reason("ana gay", "أنا جاي") is None
+    True
+    >>> faq_exclusion_reason("el DNA", "الـ DNA")
+    'Latin word in the answer (FAQ Q1)'
+    >>> faq_exclusion_reason("felدرس dah", "في الدرس ده")
+    'Arabic script in the Franco (FAQ Q2)'
+    >>> faq_exclusion_reason("ba2alhom 4 ayam", "بقالهم أربع أيام")
+    'number written as words (FAQ Q5)'
+    >>> faq_exclusion_reason("sana 2024\\nfe 4 ayam", "سنة 2024\\nفي 4 أيام") is None
+    True
+    """
+    if LATIN_LETTER.search(reference):
+        return TEST_LIKE_LATIN
+    if ARABIC_LETTER.search(franco_clean):
+        return TEST_LIKE_ARABIC
+    fr_lines = [l for l in franco_clean.split("\n") if l.strip()]
+    eg_lines = [l for l in reference.split("\n") if l.strip()]
+    pairs = zip(fr_lines, eg_lines) if len(fr_lines) == len(eg_lines) else [(franco_clean, reference)]
+    for f, e in pairs:
+        if _NUMBER_TOKEN.search(f) and not _ANY_DIGIT.search(e):
+            return TEST_LIKE_NUMBER
+    return None

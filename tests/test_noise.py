@@ -195,3 +195,29 @@ def test_metrics_format_dev_answers_like_the_test():
     # A dev answer written with % and a correct prediction with the Arabic sign match.
     m = corpus_metrics(["نسبة 50%"], ["نسبة " + AR[5] + AR[0] + chr(0x066A)])
     assert m["cer"] == 0.0 and m["exact_matches"] == 1
+
+
+def test_faq_exclusion_reason_and_test_like_scoring(tmp_path):
+    from src.preprocessing.noise import (
+        TEST_LIKE_ARABIC, TEST_LIKE_LATIN, TEST_LIKE_NUMBER, faq_exclusion_reason,
+    )
+    assert faq_exclusion_reason("ana gay", "أنا جاي") is None
+    assert faq_exclusion_reason("el DNA", "الـ DNA") == TEST_LIKE_LATIN
+    assert faq_exclusion_reason("khلال", "خلال") == TEST_LIKE_ARABIC
+    assert faq_exclusion_reason("4 ayam", "أربع أيام") == TEST_LIKE_NUMBER
+    assert faq_exclusion_reason("4 ayam", AR[4] + " أيام") is None
+
+    import score_test_like
+    ids = [1, 2]
+    dev = tmp_path / "rows_dev.parquet"
+    pq.write_table(pa.Table.from_pydict({"ID": ids, "Franco": ["ana", "el DNA"],
+                                         "Franco_clean": ["ana", "el DNA"],
+                                         "Egyptian": ["أنا", "الـ DNA"]}), dev)
+    preds = tmp_path / "m1_f1_2026-12-13_x_predictions.parquet"
+    pq.write_table(pa.Table.from_pydict({"ID": ids, "Franco": ["ana", "el DNA"],
+                                         "Egyptian": ["أنا", "الـ DNA"],
+                                         "Predicted": ["أنا", "الـ دي إن إيه"]}), preds)
+    excluded = score_test_like.exclusions(dev)
+    assert excluded == {2: TEST_LIKE_LATIN}
+    r = score_test_like.score_file(preds, excluded)
+    assert r["test_like_rows"] == 1 and r["test_like_cer"] == 0.0 and r["dev_cer"] > 0
