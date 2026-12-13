@@ -178,3 +178,12 @@ def test_m1_does_not_double_a_final_tanween():
         assert m.predict([f + tanween])[0] == a + tanween
         assert m.predict([f + tanween + "،"])[0] == a + tanween + "،"
     assert m.predict(["3ada" + tanween])[0] == "عادة" + tanween          # still added when missing
+
+
+def test_m1_mark_dedup_handles_tanween_before_alef_and_other_marks():
+    tanween, shadda, fatha = chr(0x064B), chr(0x0651), chr(0x064E)
+    m = _model()
+    m.dictionary.update({"da2man": "دائم" + tanween + "ا", "7ass": "حس" + shadda})
+    assert m.predict(["da2man" + tanween])[0] == "دائم" + tanween + "ا"      # no second tanween
+    assert m.predict(["7ass" + fatha])[0] == "حس" + shadda + fatha            # a different mark is kept
+    assert m.predict(["7ass" + shadda])[0] == "حس" + shadda                   # the same mark is not doubled

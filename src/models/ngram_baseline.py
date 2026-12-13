@@ -214,11 +214,15 @@ class NgramBaseline:
         else:
             out = self.mapper.transliterate_viterbi(core)
         # A diacritic typed after the Franco word (tfseelaF) is kept for a word
-        # that has none (3adaF -> AdpF), but not added a second time when the
-        # learned Arabic word already ends with one (tfSylAF, not tfSylAFF).
+        # that lacks it (3adaF -> AdpF), but a mark the learned word already has
+        # at its end is not added again: in the last two letters, so both
+        # tfSylAF and dA}mFA (tanween before the final alef) are covered. A
+        # different mark (a fatha after a final shadda) is kept.
         marks = _LEADING_MARKS.match(trail)
-        if marks and out and _LEADING_MARKS.match(out[-1]):
-            trail = trail[marks.end():]
+        if marks and out:
+            ending = out[-2:]
+            kept = "".join(ch for ch in marks.group() if ch not in ending)
+            trail = kept + trail[marks.end():]
         return map_punct(lead) + out + map_punct(trail)
 
     def predict(self, rows: Sequence[str]) -> List[str]:
