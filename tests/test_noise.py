@@ -257,3 +257,12 @@ def test_number_check_compares_values_not_just_presence():
     assert faq_exclusion_reason("4 5", five_as_word) == TEST_LIKE_NUMBER      # was wrongly accepted
     assert faq_exclusion_reason("4 5", AR[4] + " " + AR[5]) is None
     assert faq_exclusion_reason("4 4", AR[4]) == TEST_LIKE_NUMBER             # counts matter
+
+
+def test_number_check_handles_percent_and_decimals():
+    from src.preprocessing.noise import TEST_LIKE_NUMBER, faq_exclusion_reason
+    assert faq_exclusion_reason("50%", "خمسين بالمية") == TEST_LIKE_NUMBER
+    assert faq_exclusion_reason("50%", AR[5] + AR[0] + chr(0x066A)) is None
+    assert faq_exclusion_reason("3.75", AR[3] + AR[7] + AR[5]) == TEST_LIKE_NUMBER
+    assert faq_exclusion_reason("3.75", AR[3] + "." + AR[7] + AR[5]) is None
+    assert faq_exclusion_reason("12:30 w 2024.", AR[1] + AR[2] + ":" + AR[3] + AR[0] + " و " + AR[2] + AR[0] + AR[2] + AR[4] + ".") is None

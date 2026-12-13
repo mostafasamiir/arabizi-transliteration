@@ -89,8 +89,16 @@ def load_results(results_dir: Path, *, include_dev_small: bool = False) -> list[
     return rows
 
 
-def comparison_table(rows: list[dict]) -> list[dict]:
-    """Sort by dev CER (official dev first), rank official runs, mark the best run of each model."""
+def comparison_table(rows: list[dict], *, include_other_protocols: bool = False) -> list[dict]:
+    """
+    Sort by dev CER (official dev first), rank official runs, mark the best run of each model.
+
+    Only runs that used the current dev input (Franco_clean, INTERFACES §8.1)
+    are kept, so the CLI and the notebook rank the same runs; pass
+    include_other_protocols=True to see old runs (never for the final choice).
+    """
+    if not include_other_protocols:
+        rows, _ = split_by_protocol(rows)
     official = sorted((r for r in rows if r["split"] == "dev"), key=lambda r: (r["dev_cer"], r["run_name"]))
     diagnostic = sorted((r for r in rows if r["split"] != "dev"), key=lambda r: (r["dev_cer"], r["run_name"]))
     best: set[str] = set()

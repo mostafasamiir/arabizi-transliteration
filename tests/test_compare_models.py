@@ -85,3 +85,12 @@ def test_runs_from_another_dev_input_are_not_ranked(tmp_path, capsys):
     write(only_old, old)
     with pytest.raises(ValueError):
         main(["--results-dir", str(only_old), "--out-dir", str(tmp_path / "out2"), "--no-plots"])
+
+
+def test_comparison_table_itself_filters_protocol():
+    # The notebook calls comparison_table() directly; it must rank the same runs as the CLI.
+    old = result("m1_f1_2026-12-08_old", "M1", 0.05)
+    del old["dev_input"]
+    rows = [{**old, "split": "dev"}, {**result("m1_f1_2026-12-13_new", "M1", 0.12), "split": "dev"}]
+    assert [r["run_name"] for r in comparison_table(rows)] == ["m1_f1_2026-12-13_new"]
+    assert len(comparison_table(rows, include_other_protocols=True)) == 2

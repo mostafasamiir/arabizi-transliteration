@@ -282,7 +282,7 @@ The predictor can load any model from this folder alone.
 | Speed | Edit distance is computed with a fast library, because each dev row is about 2,000 characters |
 | Reporting | All three, as decimals with 4 places |
 | Official results | Only from the **full dev split** (2,901 rows after cleaning, from the 3,000 frozen dev IDs). `dev_small` numbers are labelled as such |
-| Test-like dev score (diagnostic) | `scripts/score_test_like.py` also scores the dev rows that could occur in the test per the Project FAQ (no Latin word in the answer, no Arabic letter in the Franco, every Franco number value present in the answer: 2,228 of 2,901 rows), plus the 1,952 rows that P7 did not change. It rejects files with other IDs, other references or raw-Franco input. Reported **next to** the official score, never instead of it |
+| Test-like dev score (diagnostic) | `scripts/score_test_like.py` also scores the dev rows that could occur in the test per the Project FAQ (no Latin word in the answer, no Arabic letter in the Franco, every Franco number value present in the answer: 2,227 of 2,901 rows), plus the 1,952 rows that P7 did not change. It rejects files with other IDs, other references or raw-Franco input. Reported **next to** the official score, never instead of it |
 | Diagnostic CER (error analysis only) | Error analysis **MAY** also report CER after normalizing both sides (ى→ي, أإآ→ا, diacritics removed), to show how much error comes from spelling variants. It is never used to pick models or reported as the main score |
 
 ### 8.2 Run names

@@ -31,8 +31,8 @@ breaks one of the three rules:
 | :-- | --: |
 | An Arabic **letter** in the Franco (broken words such as `khلال`), FAQ Q2. Arabic punctuation and tanween alone (`dah،`) don't count | 290 |
 | A Latin word in the answer (`DNA`, `PM2.5`), FAQ Q1 | 246 |
-| A Franco number whose value is missing from the answer (written as words), FAQ Q5 | 137 |
-| **Kept** | **2,228 of 2,901 (76.8%)** |
+| A Franco number whose value is missing from the answer (written as words, or a different value such as 3.75 → 375), FAQ Q5 | 138 |
+| **Kept** | **2,227 of 2,901 (76.8%)** |
 
 The scorer also reports a third check, the **1,952 rows that P7 did not
 change** (raw and paired inputs are identical there), so no input choice can
@@ -57,17 +57,17 @@ two are reported next to it.
   also rows whose answer has extra text with no Franco counterpart (168 such
   rows stay in), so part of the CER drop comes from leaving those hard rows out.
 - The number rule compares values: every Franco number on a line must
-  appear in the answer's line with the same value, as often (separators and
-  digit scripts ignored). It is still a heuristic: an Arabizi word made only
+  appear in the answer's line with the same value, as often (grouping commas,
+  digit scripts and a percent sign ignored; the decimal point kept). It is still a heuristic: an Arabizi word made only
   of digits (`72` = حق) counts as a number, so its row is left out.
 
 ## M1 results (paired input, numbers kept before the dictionary)
 
-| Run | Full dev CER / WER | Test-like CER (2,228 rows) | Untouched by P7 (1,952 rows) |
+| Run | Full dev CER / WER | Test-like CER (2,227 rows) | Untouched by P7 (1,952 rows) |
 | :-- | --: | --: | --: |
-| `m1_f1_2026-12-13_official` (lowercased, full pool) | **0.1221 / 0.2465** | **0.0970** | 0.1048 |
-| `m1_f1_2026-12-13_full_cased` | 0.1230 / 0.2489 | 0.0978 | 0.1058 |
-| `m1_f1_2026-12-13_tune_lower` | 0.1590 / 0.3475 | 0.1334 | 0.1402 |
+| `m1_f1_2026-12-13_official` (lowercased, full pool) | **0.1221 / 0.2465** | **0.0969** | 0.1048 |
+| `m1_f1_2026-12-13_full_cased` | 0.1230 / 0.2489 | 0.0977 | 0.1058 |
+| `m1_f1_2026-12-13_tune_lower` | 0.1590 / 0.3475 | 0.1333 | 0.1402 |
 | `m1_f1_2026-12-13_tune_cased` | 0.1608 / 0.3531 | 0.1350 | 0.1419 |
 
 The same M1 model scored 0.1296 when it read the raw `Franco` column. The
@@ -75,7 +75,8 @@ The same M1 model scored 0.1296 when it read the raw `Franco` column. The
 
 **M2, M3, M4:** re-run full-dev prediction with the updated
 `scripts/evaluate.py` (it records `"dev_input": "Franco_clean"`), then run the
-command above and add the rows here. `scripts/compare_models.py` only ranks
-results files that record this dev input. The training callback
+command above and add the rows here. `scripts/compare_models.py` (and the
+`comparison_table()` the notebook calls) only ranks results files that record
+this dev input. The training callback
 (`DevSmallEvaluator`) now reads `Franco_clean` too, so checkpoint selection
 during training follows the same protocol.

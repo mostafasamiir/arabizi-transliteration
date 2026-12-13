@@ -21,8 +21,8 @@ lookup. Re-run on 2026-12-13 after the review; same results as
 | :-- | --: | --: | --: |
 | Tuning subset (200,000 chunks) | CER 0.1608 · WER 0.3531 | CER 0.1590 · WER 0.3475 | **0.0018** CER |
 | Full pool (6.52M chunks) | CER 0.1230 · WER 0.2489 | CER 0.1221 · WER 0.2465 | **0.0009** CER |
-| Test-like subset, tuning data | 0.1350 | 0.1334 | 0.0016 |
-| Test-like subset, full pool | 0.0978 | 0.0970 | 0.0008 |
+| Test-like subset, tuning data | 0.1350 | 0.1333 | 0.0017 |
+| Test-like subset, full pool | 0.0977 | 0.0969 | 0.0008 |
 
 Run names: `m1_f1_2026-12-13_tune_cased`, `m1_f1_2026-12-13_tune_lower`,
 `m1_f1_2026-12-13_full_cased`, `m1_f1_2026-12-13_official` (lowercased, full

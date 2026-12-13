@@ -280,8 +280,21 @@ _ANSWER_NUMBER = re.compile(r"[0-9\u0660-\u0669\u06F0-\u06F9]+(?:[.,:/\-\u060C\u
 _TO_ASCII_DIGIT = {**{0x0660 + d: str(d) for d in range(10)}, **{0x06F0 + d: str(d) for d in range(10)}}
 
 
+# The Franco side of the value check: a whole number token, also with a
+# percent sign (50%). Separate from _NUMBER_TOKEN, which the frozen chunk
+# stage uses and must not change.
+_FRANCO_NUMBER = re.compile(r"(?:^|(?<=\s))[(\[]?\d+(?:[.,:/-]\d+)*%?(?=[)\].,!?;:]*(?:\s|$))")
+
+
 def _value(number: str) -> str:
-    return "".join(ch for ch in number.translate(_TO_ASCII_DIGIT) if ch.isdigit())
+    """
+    The value of a number as text: digits in one script, grouping commas
+    dropped, the decimal point and : / - kept, a percent sign ignored
+    (3.75 and 375 differ; 1,250,000 equals its Arabic-comma form).
+    """
+    s = number.translate(_TO_ASCII_DIGIT).replace(chr(0x066B), ".").replace(chr(0x060C), ",")
+    s = s.strip(" ([!?;)]").rstrip("%" + chr(0x066A)).strip(".,:")
+    return s.replace(",", "")
 
 
 def numbers_missing(franco: str, answer: str) -> "Counter":
@@ -293,7 +306,7 @@ def numbers_missing(franco: str, answer: str) -> "Counter":
     >>> numbers_missing("1,250,000 w 3.75", "\u0661\u060c\u0662\u0665\u0660\u060c\u0660\u0660\u0660 \u0648 \u0663.\u0667\u0665")
     Counter()
     """
-    fr = Counter(_value(m.group().strip(" ([.,!?;:)]")) for m in _NUMBER_TOKEN.finditer(franco))
+    fr = Counter(_value(m.group()) for m in _FRANCO_NUMBER.finditer(franco))
     ans = Counter(_value(m.group()) for m in _ANSWER_NUMBER.finditer(answer))
     return fr - ans
 
