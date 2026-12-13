@@ -84,7 +84,7 @@ Every run of `score_test_like.py` checks the current dev data against it and
 **stops** if anything differs, so nobody compares models on another data
 version by accident. Only after an agreed data change: `--write-manifest`.
 
-## M1 results (paired input, numbers kept before the dictionary, final tanween kept, hyphens `auto`, prefix alignment, context rules)
+## M1 results (paired input, numbers kept before the dictionary, final tanween kept, hyphens `auto`, prefix alignment, context rules, digit words)
 
 | Run | Full dev CER / WER | Test-like (2,227) | **Matched structure (1,713)** | Untouched by P7 (1,952) |
 | :-- | --: | --: | --: | --: |

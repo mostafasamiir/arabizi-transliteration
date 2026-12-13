@@ -267,6 +267,47 @@ def _neighbours(words: Sequence[str], k: int) -> Tuple[str, str]:
     return (words[i] if i >= 0 else "<s>"), (words[j] if j < len(words) else "</s>")
 
 
+# Arabizi words written only with digits (72 = haq; the TA confirmed they
+# exist). Learned from line-aligned TRAINING ROWS, because the chunk stage
+# dropped most sentences where a Franco number had no Arabic digit.
+_DIGITS_ONLY = re.compile(r"^\d+$")
+_ANY_ARABIC_DIGIT = re.compile("[0-9\u0660-\u0669\u06F0-\u06F9]")
+_ARABIC_LETTER_ONLY = re.compile("[\u0621-\u063A\u0641-\u064A]")
+NUMBER_READING = "#"
+
+
+def count_digit_readings(line_pairs: Iterable[Tuple[str, str]], lower: bool = True,
+                         alignment: str = "prefix") -> "Tuple[Counter, Counter, Counter]":
+    """
+    How each digit-only Franco token was written in the Arabic: as a number
+    ("#": the aligned Arabic word has a digit) or as a word (that word).
+    Also by previous / next Franco word. Returns (readings, before, after).
+
+    >>> r, b, a = count_digit_readings([("lyh 72 fiha", "ليه حق فيها"), ("72 sa3a", "٧٢ ساعة")])
+    >>> r[("72", "حق")], r[("72", "#")], a[("72", "sa3a", "#")]
+    (1, 1, 1)
+    """
+    readings: Counter = Counter()
+    before: Counter = Counter()
+    after: Counter = Counter()
+    for seq in aligned_sequences(line_pairs, lower, alignment):
+        franco = [f for f, _ in seq]
+        for k, (f, a) in enumerate(seq):
+            if not (_DIGITS_ONLY.match(f) and a):
+                continue
+            if _ANY_ARABIC_DIGIT.search(a):
+                r = NUMBER_READING
+            elif _ARABIC_LETTER_ONLY.search(a):
+                r = a
+            else:
+                continue
+            p, n = _neighbours(franco, k)
+            readings[(f, r)] += 1
+            before[(p, f, r)] += 1
+            after[(f, n, r)] += 1
+    return readings, before, after
+
+
 def count_context(chunks: Iterable[Tuple[str, str]], words: set, lower: bool = True,
                   alignment: str = "equal") -> "Tuple[Counter, Counter]":
     """
@@ -317,6 +358,11 @@ class NgramBaseline:
         self.use_context = bool(c_cfg.get("context", False))
         self.context_min_count = int(c_cfg.get("context_min_count", 5))
         self.context_min_share = float(c_cfg.get("context_min_share", 0.6))
+        # Digit words (dictionary.digit_words): {token: {"word", "default",
+        # "rules"}}; learned by fit_digit_words() from line-aligned train rows.
+        self.use_digit_words = bool(c_cfg.get("digit_words", False))
+        self.digit_min_count = int(c_cfg.get("digit_words_min_count", 50))
+        self.digit_words: Dict[str, dict] = {}
         # Lowercasing ablation (INTERFACES.md §4): by default Franco words are
         # looked up lowercased ("Ana" and "ana" share one entry);
         # case_sensitive keeps them apart. F1 always works on lowercase letters.
@@ -538,6 +584,58 @@ class NgramBaseline:
             return None
         return max(found, key=lambda r: r[1])[0]
 
+    def fit_digit_words(self, line_pairs: Iterable[Tuple[str, str]]) -> int:
+        """
+        Learn which digit-only tokens are Arabizi words. A token qualifies when
+        it was written as an Arabic word at least digit_words_min_count times
+        and one word has >= 80% of those readings (72 -> haq). Its default is
+        the majority reading (word or number); a previous / next Franco word
+        switches it when that context chose the other reading >= 80% of >= 5
+        times. Everything else stays a number. Returns the number of tokens.
+        """
+        readings, before, after = count_digit_readings(
+            line_pairs, lower=not self.case_sensitive, alignment=self.alignment)
+        by_token: Dict[str, Counter] = defaultdict(Counter)
+        for (d, r), n in readings.items():
+            by_token[d][r] += n
+        self.digit_words = {}
+        for d, opts in by_token.items():
+            numbers = opts[NUMBER_READING]
+            words = Counter({r: n for r, n in opts.items() if r != NUMBER_READING})
+            total_words = sum(words.values())
+            if total_words < self.digit_min_count:
+                continue
+            word, n_word = words.most_common(1)[0]
+            if n_word / total_words < 0.8:
+                continue
+            default = "word" if total_words >= numbers else "number"
+            rules = {}
+            for side, counts in (("<", before), (">", after)):
+                grouped: Dict[str, Counter] = defaultdict(Counter)
+                for (x, y, r), n in counts.items():
+                    if (y if side == "<" else x) == d:
+                        grouped[x if side == "<" else y]["number" if r == NUMBER_READING else "word"] += n
+                for ctx, c in grouped.items():
+                    total = sum(c.values())
+                    reading, n = c.most_common(1)[0]
+                    if total >= 5 and n / total >= 0.8 and reading != default:
+                        rules[side + ctx] = reading
+            self.digit_words[d] = {"word": word, "default": default, "rules": rules}
+        return len(self.digit_words)
+
+    def _digit_word(self, words: Sequence[str], k: int, token: str, out: str) -> str:
+        """Read a digit-only token as its learned Arabizi word when the rules say so."""
+        entry = self.digit_words.get(words[k])
+        if not entry:
+            return out
+        prev, nxt = _neighbours(words, k)
+        votes = {entry["rules"].get("<" + prev), entry["rules"].get(">" + nxt)} - {None}
+        reading = votes.pop() if len(votes) == 1 else entry["default"]
+        if reading != "word":
+            return out
+        lead, _, trail = split_token(token)
+        return map_punct(lead) + entry["word"] + self._trail(entry["word"], trail)
+
     @staticmethod
     def _attach(prefix: str, out: str) -> str:
         """Put an Arabic prefix on a translated word, after any opening punctuation."""
@@ -562,7 +660,8 @@ class NgramBaseline:
             for line in clean_franco(row).split("\n"):
                 words = []
                 tokens = line.split(" ") if line else []
-                keys = self._line_keys(tokens) if (self.context_rules and self.use_context) else None
+                need_keys = (self.context_rules and self.use_context) or (self.digit_words and self.use_digit_words)
+                keys = self._line_keys(tokens) if need_keys else None
                 prefix = ""
                 for k, token in enumerate(tokens):
                     if (token.lower() in self.attach_words and k + 1 < len(tokens)
@@ -574,6 +673,8 @@ class NgramBaseline:
                     out = self.translate_token(token, cache)
                     if self.context_rules and self.use_context:
                         out = self._in_context(keys, k, token, out)
+                    if self.digit_words and self.use_digit_words:
+                        out = self._digit_word(keys, k, token, out)
                     if prefix:
                         out = self._attach(prefix, out)
                         prefix = ""
@@ -612,7 +713,8 @@ class NgramBaseline:
         folder = Path(folder)
         folder.mkdir(parents=True, exist_ok=True)
         weights = {"dictionary": self.dictionary, "char_ngrams": self.mapper.to_dict(),
-                   "attach_words": self.attach_words, "context_rules": self.context_rules}
+                   "attach_words": self.attach_words, "context_rules": self.context_rules,
+                   "digit_words": self.digit_words}
         (folder / "weights.json").write_text(json.dumps(weights, ensure_ascii=False), encoding="utf-8")
         (folder / "config.yaml").write_text(
             yaml.safe_dump(self.config, allow_unicode=True, sort_keys=False), encoding="utf-8")
@@ -626,5 +728,6 @@ class NgramBaseline:
         model.dictionary = weights["dictionary"]
         model.attach_words = weights.get("attach_words", [])
         model.context_rules = weights.get("context_rules", {})
+        model.digit_words = weights.get("digit_words", {})
         model.mapper = CharNgramMapper.from_dict(weights["char_ngrams"])
         return model

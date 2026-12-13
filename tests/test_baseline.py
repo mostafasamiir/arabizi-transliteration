@@ -372,3 +372,28 @@ def test_context_rule_shares_are_full_precision():
     m.fit(chunks, context_chunks=chunks)
     share = m.context_rules[">ba3d\tnas"][1]
     assert share == 20 / 30
+
+
+def test_digit_words_read_72_as_haq_only_where_the_context_says_so(tmp_path):
+    cfg = {"dictionary": {"min_count": 1, "min_share": 0.3, "alignment": "prefix", "digit_words": True,
+                          "digit_words_min_count": 50},
+           "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10}}
+    n72 = chr(0x0667) + chr(0x0662)
+    rows = ([("lyh 72 fiha", "ليه حق فيها")] * 60 + [("3ando 72 fe kol 7aga", "عنده حق في كل حاجة")] * 30
+            + [("72 sa3a", n72 + " ساعة")] * 40
+            + [("sana 1289", "سنة " + "".join(chr(0x0660 + int(c)) for c in "1289"))] * 80)
+    m = NgramBaseline(cfg)
+    m.fit(rows)
+    assert m.fit_digit_words(rows) == 1
+    entry = m.digit_words["72"]
+    assert entry["word"] == "حق" and entry["default"] == "word" and entry["rules"].get(">sa3a") == "number"
+    # Both readings in one document, in either order (no cache can leak one into the other)
+    assert m.predict(["lyh 72 fiha\n72 sa3a"])[0] == "ليه حق فيها\n" + n72 + " ساعة"
+    assert m.predict(["72 sa3a\nlyh 72 fiha"])[0] == n72 + " ساعة\nليه حق فيها"
+    # Real numbers are never words
+    assert "1289" not in m.digit_words
+    assert m.predict(["sana 1289"])[0].endswith("".join(chr(0x0660 + int(c)) for c in "1289"))
+    m.save(tmp_path / "ckpt")
+    assert NgramBaseline.load(tmp_path / "ckpt").predict(["lyh 72 fiha"])[0] == "ليه حق فيها"
+    m.use_digit_words = False
+    assert m.predict(["lyh 72 fiha"])[0] == "ليه " + n72 + " فيها"

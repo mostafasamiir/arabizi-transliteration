@@ -25,6 +25,11 @@ dictionary:
   context: true
   context_min_count: 5
   context_min_share: 0.6
+  # Arabizi words written only with digits (72 = haq): learned from line-aligned
+  # training rows; a token is read as its word only on strong evidence, with
+  # previous / next-word rules. docs/m1_digit_words.md.
+  digit_words: true
+  digit_words_min_count: 50
   # Lowercasing ablation (INTERFACES.md §4): false = Franco words are looked up
   # lowercased ("Ana" = "ana"); true = case kept. See configs/ngram_baseline_cased.yaml.
   case_sensitive: false
