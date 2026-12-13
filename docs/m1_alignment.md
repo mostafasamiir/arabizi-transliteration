@@ -18,7 +18,22 @@ In a merged pair the Arabic word must **start with that prefix**; the pair
 learned is the word without it (`nas` ↔ `ناس`), and at prediction time the
 prefix joiner puts `ال` back (`el nas` → `الناس`). If any prefix in a chunk
 doesn't match, the **whole chunk is skipped**, so one wrong guess can't shift
-the other pairs.
+the other pairs. A diacritic on the prefix letters goes with the prefix
+(`وَحَتَى` → `حَتَى`, not an orphan `َحَتَى`), and `ل` + `ال` is also matched
+in its written form `لل` (`l el nas` ↔ `للناس`).
+
+**Training and prediction agree.** During training, M1 counts how often each
+standalone prefix word really attaches versus how often it is paired as a
+word of its own. At prediction time it joins to the next word only the
+prefix words that attached more often (and at least 100 times), with
+`ل` + `ال` → `لل`:
+
+| Prefix words | Learned behaviour (full pool) |
+| :-- | :-- |
+| `el` `il` `w` `we` `wa` `b` `be` `bi` `l` `le` `lel` `f` `fa` `bel` `wel` | attached: `il hind` → `الهند`, `l el-shabab` → `للشباب`, `bi sor3a` → `بسرعة` |
+| `fel`, `li` | a word of their own: `fel` usually means في ال (5,482 standalone vs 90 attached on 600k chunks), so `Fel fela7een` stays `في فلاحين`; the rare فال reading isn't forced |
+
+The list is saved in the checkpoint (`attach_words` in `weights.json`).
 
 **Effect on the data** (first 600k chunks): **3.2× more word pairs**
 (2.6M → 8.3M). The most frequent new pairs are common words the dictionary
@@ -36,7 +51,7 @@ alignment, and scored with the official metrics.
 | Alignment | CER | WER | Word pairs | Dictionary | Rows better | Rows worse |
 | :-- | --: | --: | --: | --: | --: | --: |
 | equal | 0.0657 | 0.1755 | 28.2M | 861k | — | — |
-| **prefix** | **0.0585** | **0.1566** | 90.2M | 1.62M | **2,617** | 284 |
+| **prefix** | **0.0583** | **0.1554** | 91.0M | 1.63M | **2,612** | 289 |
 
 **`prefix` is the default** (both M1 configs).
 
@@ -45,12 +60,12 @@ alignment, and scored with the official metrics.
 | M1 | Full dev CER / WER | Matched structure |
 | :-- | --: | --: |
 | equal (full pool) | 0.1193 / 0.2394 | 0.0652 |
-| **prefix (full pool)** | **0.1123 / 0.2213** | **0.0580** |
+| **prefix (full pool)** | **0.1120 / 0.2203** | **0.0577** |
 | equal (tuning subset) | 0.1527 / 0.3336 | 0.0984 |
-| prefix (tuning subset) | 0.1354 / 0.2856 | 0.0805 |
+| prefix (tuning subset) | 0.1352 / 0.2846 | 0.0803 |
 
-**Cost:** building takes 3.5 min instead of 1.6, and the checkpoint is 47 MB
-(dictionary of 1.63M words). Prediction speed is unchanged (about 3 s for
+**Cost:** building takes 4–5 min instead of 1.6, and the checkpoint is about
+47 MB (dictionary of 1.63M words). Prediction speed is unchanged (about 3 s for
 full dev).
 
 **Not done (possible next step):** chunks where the Arabic side has more words,

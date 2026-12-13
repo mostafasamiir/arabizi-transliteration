@@ -265,3 +265,34 @@ def test_prefix_alignment_learns_from_chunks_with_standalone_prefixes():
     m = NgramBaseline(cfg)
     m.fit([("el nas gom", "الناس جم")] * 3 + [("el", "ال")] * 3)
     assert m.predict(["el nas"])[0] == "الناس"
+
+
+def test_prefix_stripping_takes_the_prefix_diacritics_along():
+    # Training IDs 1707, 3615: a vowelled prefix used to leave an orphan mark.
+    from src.models.ngram_baseline import count_word_pairs, join_prefix, strip_prefix
+    fatha, kasra = chr(0x064E), chr(0x0650)
+    hatta = "ح" + fatha + "ت" + fatha + "ى"
+    assert strip_prefix("و" + fatha + hatta, "و") == hatta
+    assert strip_prefix("للناس", "لال") == "ناس"                    # l + al- written ll-
+    assert strip_prefix("و" + fatha, "و") is None                   # nothing left but a mark
+    c = count_word_pairs([("w 7atta", "و" + fatha + hatta)], alignment="prefix")
+    assert c == {("7atta", hatta): 1}
+    assert join_prefix("ل", "الشباب") == "للشباب" and join_prefix("و", "الناس") == "والناس"
+
+
+def test_learned_prefix_words_attach_at_prediction(tmp_path):
+    # Dev 2699 "l el-shabab", 254151 "il hind"; "fel" mostly means "fy al-" and stays a word.
+    cfg = {"dictionary": {"min_count": 1, "min_share": 0.3, "alignment": "prefix"},
+           "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10},
+           "output": {"attach_prefixes": ["ال", "و"]}}
+    m = NgramBaseline(cfg)
+    chunks = ([("il hind kbera", "الهند كبيرة")] * 120 + [("l el nas", "للناس")] * 120
+              + [("fel beet", "في البيت")] * 200 + [("el-shabab", "الشباب")] * 3)
+    m.fit(chunks)
+    assert "il" in m.attach_words and "l" in m.attach_words and "fel" not in m.attach_words
+    assert m.predict(["il hind"])[0] == "الهند"
+    assert m.predict(["l el-shabab"])[0] == "للشباب"
+    assert m.predict(['l "el-shabab'])[0] == '"للشباب'
+    assert m.predict(["fel"])[0] == "في"
+    m.save(tmp_path / "ckpt")
+    assert NgramBaseline.load(tmp_path / "ckpt").attach_words == m.attach_words
