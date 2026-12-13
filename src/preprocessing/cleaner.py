@@ -131,17 +131,39 @@ _DIGIT_TABLE: Dict[int, str] = {
 }
 
 
+# Project FAQ (Q5, Q6, 2026-12-13): in the test answers , ? ; % are always
+# written in their Arabic forms, also the comma inside a number (1,250,000
+# keeps its separators as Arabic commas). The decimal dot and quotation marks
+# stay as they are. On dev, % appears in 11% of answers and a comma inside a
+# number in 6%.
+ARABIC_SYMBOLS: Dict[int, str] = {
+    ord(","): chr(0x060C),   # Arabic comma
+    ord("?"): chr(0x061F),   # Arabic question mark
+    ord(";"): chr(0x061B),   # Arabic semicolon
+    ord("%"): chr(0x066A),   # Arabic percent sign
+}
+_OUTPUT_TABLE: Dict[int, str] = {**_DIGIT_TABLE, **ARABIC_SYMBOLS}
+
+
 def to_arabic_digits(text: str) -> str:
     """
-    Turn 0-9 and Persian digits into Arabic-Indic digits (rule P6).
+    Write digits and the symbols , ? ; % the way the test answers do (rule P6).
 
-    Use it on Arabic text only: the Arabic target in the pipeline, and model
-    outputs before they are scored or submitted. Never on Franco input.
+    0-9 and Persian digits become Arabic-Indic digits; , ? ; % become their
+    Arabic forms (Project FAQ Q5, Q6). The decimal dot and quotes stay.
 
-    >>> to_arabic_digits("سنة 2024") == "سنة " + "\u0662\u0660\u0662\u0664"
+    Use it on Arabic text only: model outputs before they are scored or
+    submitted, and dev answers inside the metrics. Never on Franco input.
+    The data pipeline (clean_egyptian) converts digits only, so the training
+    data did not change when the symbols were added.
+
+    >>> to_arabic_digits("2024") == "".join(chr(0x0660 + d) for d in (2, 0, 2, 4))
+    True
+    >>> to_arabic_digits("50%, 3.75?") == "".join(map(chr, (0x665, 0x660, 0x66A, 0x60C, 0x20,
+    ...                                                      0x663, 0x2E, 0x667, 0x665, 0x61F)))
     True
     """
-    return text.translate(_DIGIT_TABLE)
+    return text.translate(_OUTPUT_TABLE)
 
 
 # The Arabic side: tabs (144 in the target) and no-break spaces (444) become
