@@ -408,12 +408,11 @@ class NgramBaseline:
         if self.alignment not in ALIGNMENTS:
             raise ValueError(f"dictionary.alignment must be one of {ALIGNMENTS}, got {self.alignment!r}")
         ng = config.get("char_ngrams", {})
-        self.mapper = CharNgramMapper(
-            max_n=ng.get("max_n", 4),
-            iterations=ng.get("iterations", 3),
-            min_count=ng.get("min_count", 3),
-        )
+        self.mapper = self._new_mapper(ng)
         self.decoding = ng.get("decoding", "viterbi")
+        # F1 training candidates from the last fit() (kept in memory only), so
+        # refit_char_ngrams() can try other F1 settings without re-counting.
+        self.f1_candidates: List[Tuple[str, str, int]] = []
         self.attach = set(config.get("output", {}).get("attach_prefixes", []))
         # How a hyphenated Franco word is read: keep = one word (as learned);
         # split = each part is a word ("el-nas" -> "el" + "nas", then the
@@ -424,6 +423,34 @@ class NgramBaseline:
             raise ValueError(f"output.hyphens must be one of {HYPHEN_MODES}, got {self.hyphens!r}")
 
     # ------------------------------------------------------------------ fit
+
+    @staticmethod
+    def _new_mapper(ng: dict) -> CharNgramMapper:
+        """An F1 mapper from the char_ngrams config section."""
+        return CharNgramMapper(
+            max_n=ng.get("max_n", 4),
+            max_franco_seg=ng.get("max_franco_seg", 2),
+            max_arabic_seg=ng.get("max_arabic_seg", 2),
+            iterations=ng.get("iterations", 3),
+            min_count=ng.get("min_count", 3),
+            insertion_penalty=ng.get("insertion_penalty", -12.0),
+        )
+
+    def refit_char_ngrams(self, **settings) -> int:
+        """
+        Rebuild only F1 with other char_ngrams settings (max_n, train_pairs,
+        decoding, ...), from the candidate pairs of the last fit(). The
+        dictionary, context and digit words are unchanged. Returns the size of
+        the new n-gram table.
+        """
+        if not self.f1_candidates:
+            raise ValueError("refit_char_ngrams() needs a fit() in this session (candidates aren't saved)")
+        ng = {**self.config.get("char_ngrams", {}), **settings}
+        self.config = {**self.config, "char_ngrams": ng}
+        self.mapper = self._new_mapper(ng)
+        self.decoding = ng.get("decoding", "viterbi")
+        self.mapper.fit(self.f1_candidates[:ng.get("train_pairs", 60000)])
+        return len(self.mapper.table)
 
     def fit(self, chunks: Iterable[Tuple[str, str]],
             context_chunks: "Iterable[Tuple[str, str]] | None" = None) -> dict:
@@ -473,6 +500,7 @@ class NgramBaseline:
             self.context_rules = self._learn_context(by_franco, context_chunks)
 
         ngram_pairs.sort(key=lambda x: -x[2])
+        self.f1_candidates = ngram_pairs
         n_pairs = self.config.get("char_ngrams", {}).get("train_pairs", 60000)
         self.mapper.fit(ngram_pairs[:n_pairs])
         return {

@@ -461,3 +461,18 @@ def test_number_followers_pool_spelling_variants():
     m.fit_digit_words(rows)
     assert m.dictionary["kg"] == m.dictionary["kilo"] == "كجم"
     assert "كجم" in m.number_followers
+
+
+def test_refit_char_ngrams_changes_only_f1():
+    import pytest
+    m = _model()
+    dictionary_before = dict(m.dictionary)
+    assert m.f1_candidates                                   # kept from fit()
+    size4 = len(m.mapper.table)
+    size2 = m.refit_char_ngrams(max_n=2, train_pairs=1000)
+    assert size2 <= size4 and m.mapper.max_n == 2
+    assert m.config["char_ngrams"]["max_n"] == 2 and m.dictionary == dictionary_before
+    m.refit_char_ngrams(decoding="greedy")
+    assert m.decoding == "greedy"
+    with pytest.raises(ValueError):
+        NgramBaseline({}).refit_char_ngrams(max_n=3)       # no fit() in this session
