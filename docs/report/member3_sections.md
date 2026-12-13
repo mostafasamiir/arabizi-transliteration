@@ -148,10 +148,13 @@ dev split.
 
 | Run | Data | Steps | Epochs | Train time | Stop reason | Best step |
 | :--- | :--- | ---: | ---: | ---: | :--- | ---: |
-| `m2_f2_2026-12-11_tune` | tune | 100,000 | 32.0 | 116 min | [TBD] | 80,000 |
+| `m2_f2_2026-12-11_tune` * | tune | 100,000 | 32.0 | 116 min | not recorded | 80,000 |
 | `m2_f3_2026-12-12_tune` | tune | 120,000 | 38.3 | 225 min | step budget | 115,000 |
 | `m2_f3_2026-12-12_full` | full | 101,939 | 1.0 | 204 min | one epoch | 100,000 |
 | `m4_f3_2026-12-12_full` | full | 101,939 | 1.0 | 182 min | one epoch | 100,000 |
+
+\* Reported by Member 2 (`docs/M2_RESULTS.md`; full dev CER 11.27%, WER 23.31%, 2 exact rows). This run's
+results file and per-evaluation history were not kept, so it is not in the generated tables or in Figure 2.
 
 The final runs of all three neural models made exactly one pass over the same 6,523,898 chunks
 (101,939 batches of 64).
@@ -167,10 +170,11 @@ The final runs of all three neural models made exactly one pass over the same 6,
 All runs are scored on the same full dev split with the same metric code, and collected by
 `scripts/compare_models.py`:
 
-- **Table 1** (`best_per_model.md`): the best run of each model; full table in `comparison.md`.
-- **Figure 1** (`dev_cer.png`): dev CER of every run.
-- **Figure 2** (`dev_small_curves.png`): `dev_small` CER during training.
-- **Figure 3** (`attention_1.png` … `attention_3.png`): M3 attention on `dev_small` chunks.
+- **Table 1:** the best run of each model (below). All runs are listed in `docs/MODEL_COMPARISON.md`.
+- **Figure 1** (`docs/figures/comparison_dev_cer.png`, and `comparison_dev_wer.png`): dev CER and WER of
+  every run.
+- **Figure 2** (`docs/figures/comparison_dev_small_curves.png`): `dev_small` CER during training.
+- **Figure 3** (`docs/figures/m3_attention_1.png` … `_3.png`): M3 attention on `dev_small` chunks.
 
 **Table 1 — best run per model (full dev, 2,901 rows)**
 
