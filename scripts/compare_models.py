@@ -260,8 +260,13 @@ def plot_attention(source: str, output: str, weights: list[list[float]], path: P
     image = ax.imshow(weights or [[0.0] * len(source)], aspect="auto", cmap=cmap, vmin=0, vmax=1,
                       interpolation="nearest")
     ax.set_xticks(range(len(source)), [c if c != " " else "␣" for c in source], fontsize=8)
-    ax.set_yticks(range(len(output)), [c if c != " " else "␣" for c in output], fontsize=9,
-                  **({"fontname": font} if font else {}))
+    ax.set_yticks(range(len(output)), [c if c != " " else "␣" for c in output], fontsize=9)
+    # Arabic letters need an Arabic-capable font, but those fonts lack the "␣" glyph
+    # (it was drawn as a box), so the space marker keeps matplotlib's default font.
+    if font:
+        for label in ax.get_yticklabels():
+            if label.get_text() != "␣":
+                label.set_fontname(font)
     ax.set_xlabel("Franco input character")
     ax.set_ylabel("Arabic output character (top = first)")
     bar = fig.colorbar(image, ax=ax, fraction=0.04, pad=0.02)
