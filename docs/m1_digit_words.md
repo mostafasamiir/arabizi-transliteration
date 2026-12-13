@@ -33,7 +33,15 @@ where `72` = حق appears. So the evidence comes from the line-aligned training
    decided on the **original** token): a plain digit token, optionally with
    sentence punctuation, brackets or quotes around it (`72`, `72,`, `(72)`).
    `72%`, `-72`, `+72`, `72.5`, `72-76` are **always numbers**.
-4. **Which reading wins** (`digit_words_strategy`):
+4. **Two protections come first, whatever the strategy** (`reading_at()`):
+   - **another number within two words** → number (lists, calculations:
+     `216 = 3 fe 72` stays `٢١٦ = ٣ في ٧٢`);
+   - **the next word usually follows numbers** → number. Learned from the
+     training rows: words that come right after a real number (the Arabic
+     wrote digits) in at least 30% of their 20+ occurrences, about 430 words
+     (units, currencies, months, counted nouns: `kg`, `geneh`, `sa3a`), keyed
+     by dictionary translation.
+5. **Which reading wins** (`digit_words_strategy`):
 
    | Strategy | Default | Reads the word when |
    | :-- | :-- | :-- |
@@ -63,11 +71,13 @@ and can't turn a number in an unseen context into a word, which is exactly
 the failure the first version had (`majority`: `72 trosaykel` → `حق تروسيكل`).
 That's a deliberate departure from picking strictly by fewest edits.
 
-## Confirmation on dev (once)
+## Confirmation on dev (once, with the protections)
 
-37 candidate tokens, 1 protected number, 7 read as حق. Character edits
-633,185 → **633,175** (−10), word errors 209,057 → 209,052 (−5). M1 stays at
-**0.1103 / 0.2135** (CER / WER) and 0.0557 on matched structure.
+37 candidate tokens, 1 protected number, 6 read as حق. Character edits
+633,185 → **633,173** (−12), word errors 209,057 → 209,051 (−6). M1 stays at
+**0.1103 / 0.2135** (CER / WER) and 0.0557 on matched structure. (The
+held-out comparison above is unchanged by the protections: its rows contain
+no conflicting cases.)
 
 The real model on the cases the review found:
 
@@ -75,11 +85,19 @@ The real model on the cases the review found:
 | :-- | :-- |
 | `72 trosaykel`, `72 bahth 3elmy`, `72 thaneya`, `72 sa3'a`, `72 sh5's` (dev rows) | `٧٢ تروسيكل`, `٧٢ بحث علمي`, `٧٢ ثانية`, `٧٢ ساعة`, `٧٢ شخص` |
 | `72% mn el nas`, `-72 kg` | `٧٢٪ من الناس`, `-٧٢ كجم` |
-| `lyh 72 fiha` | `ليه حق فيها` |
+| `3ndk 72 kg`, `3ndk 72 geneh` (a strong word context before, a unit after) | `عندك ٧٢ كجم`, `عندك ٧٢ جنيه` |
+| `216 = 3 fe 72 (Kessa)` (dev 476324, a calculation) | `٢١٦ = ٣ في ٧٢ (قصة)` |
+| `lyh 72 fiha`, `3ndk 72 fe kol 7aga` | `ليه حق فيها`, `عندك حق في كل حاجة` |
+
+**Known limit.** The protections **reduce** number corruption a lot but
+**can't rule it out**: a word that rarely follows numbers in training, after
+a strong word context, still gets the word reading (`3ndk 72 kitab` →
+`عندك حق كتاب`). Telling those apart would need knowledge the training data
+doesn't give.
 
 **Conclusion.** A **correctness fix with no measurable effect on the score**:
 `72` is read as حق where the context clearly says so, and real numbers are
-protected. `digit_words: false` switches it off. Checkpoints from before
+protected in all the common number contexts. `digit_words: false` switches it off. Checkpoints from before
 these counts were stored read every digit token as a number.
 
 **Cost:** one extra pass over the training rows, about 3 minutes.

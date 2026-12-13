@@ -424,3 +424,24 @@ def test_digit_words_learn_counts_and_protect_real_numbers(tmp_path):
     assert old.predict(["lyh 72 fiha"])[0] == "ليه " + n72 + " فيها"
     m.use_digit_words = False
     assert m.predict(["lyh 72 fiha"])[0] == "ليه " + n72 + " فيها"
+
+
+def test_digit_words_protect_units_and_nearby_numbers():
+    # Review: a strong word context on one side must not win against a unit /
+    # currency on the other side, or inside a calculation (dev 476324).
+    cfg = {"dictionary": {"min_count": 1, "min_share": 0.3, "alignment": "prefix", "digit_words": True,
+                          "digit_words_min_count": 50, "digit_words_strategy": "conservative"},
+           "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10}}
+    ar = lambda s: "".join(chr(0x0660 + int(c)) if c.isdigit() else c for c in s)
+    rows = ([("3ndk 72 fe kol 7aga", "عندك حق في كل حاجة")] * 60
+            + [(f"{n} kg", ar(str(n)) + " كجم") for n in range(10, 40)] * 2
+            + [(f"{n} geneh", ar(str(n)) + " جنيه") for n in range(10, 40)] * 2
+            + [("kg w geneh", "كجم و جنيه")] * 5)
+    m = NgramBaseline(cfg)
+    m.fit(rows)
+    m.fit_digit_words(rows)
+    assert {"كجم", "جنيه"} <= m.number_followers
+    assert m.predict(["3ndk 72 fe kol 7aga"])[0] == "عندك حق في كل حاجة"     # word context still works
+    assert m.predict(["3ndk 72 kg"])[0] == "عندك " + ar("72") + " كجم"
+    assert m.predict(["3ndk 72 geneh"])[0] == "عندك " + ar("72") + " جنيه"
+    assert m.predict(["216 = 3 fe 72"])[0].endswith(ar("72"))                 # another number nearby

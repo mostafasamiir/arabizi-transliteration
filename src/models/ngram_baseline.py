@@ -299,7 +299,8 @@ def digit_word_candidate(token: str, case_sensitive: bool = False) -> "str | Non
 
 
 def count_digit_readings(line_pairs: Iterable[Tuple[str, str]], lower: bool = True,
-                         alignment: str = "prefix") -> "Tuple[Counter, Counter, Counter]":
+                         alignment: str = "prefix",
+                         followers: "Tuple[Counter, Counter] | None" = None) -> "Tuple[Counter, Counter, Counter]":
     """
     How each digit-only Franco token was written in the Arabic: as a number
     ("#": the aligned Arabic word has a digit) or as a word (that word).
@@ -314,6 +315,13 @@ def count_digit_readings(line_pairs: Iterable[Tuple[str, str]], lower: bool = Tr
     after: Counter = Counter()
     for seq in aligned_sequences(line_pairs, lower, alignment):
         franco = [f for f, _ in seq]
+        if followers is not None:
+            # (times right after a number, times seen) per Franco word
+            after_number, seen = followers
+            seen.update(franco)
+            # only after a token the Arabic wrote as a number (not 72 = haq)
+            after_number.update(franco[k + 1] for k in range(len(franco) - 1)
+                                if _NUMBER.match(franco[k]) and _ANY_ARABIC_DIGIT.search(seq[k][1]))
         for k, (f, a) in enumerate(seq):
             if not (_DIGITS_ONLY.match(f) and a):
                 continue
@@ -388,6 +396,7 @@ class NgramBaseline:
         if self.digit_strategy not in DIGIT_STRATEGIES:
             raise ValueError(f"digit_words_strategy must be one of {DIGIT_STRATEGIES}, got {self.digit_strategy!r}")
         self.digit_words: Dict[str, dict] = {}
+        self.number_followers: set = set()        # learned in fit_digit_words()
         # Lowercasing ablation (INTERFACES.md §4): by default Franco words are
         # looked up lowercased ("Ana" and "ana" share one entry);
         # case_sensitive keeps them apart. F1 always works on lowercase letters.
@@ -621,8 +630,15 @@ class NgramBaseline:
         Which reading wins is decided at prediction by digit_words_strategy.
         Returns the number of qualifying tokens.
         """
+        after_number, seen = Counter(), Counter()
         readings, before, after = count_digit_readings(
-            line_pairs, lower=not self.case_sensitive, alignment=self.alignment)
+            line_pairs, lower=not self.case_sensitive, alignment=self.alignment,
+            followers=(after_number, seen))
+        # Words that usually come right after a number (units, currencies,
+        # counted nouns): at least 30% of their 20+ occurrences. Keyed like
+        # the contexts, so spelling variants share the evidence.
+        self.number_followers = {self._context_key(w) for w, n in after_number.items()
+                                 if seen[w] >= 20 and n / seen[w] >= 0.3}
         by_token: Dict[str, Counter] = defaultdict(Counter)
         for (d, r), n in readings.items():
             by_token[d][r] += n
@@ -688,14 +704,30 @@ class NgramBaseline:
             odds *= ((cw + 1) / (n_word + n_ctx)) / ((cn + 1) / (n_num + n_ctx))
         return "word" if odds > 1 else "number"
 
-    def _digit_word(self, words: Sequence[str], k: int, token: str, out: str) -> str:
-        """Read a digit-only token as its learned Arabizi word when the strategy says so."""
+    def reading_at(self, words: Sequence[str], k: int, token: str) -> "str | None":
+        """
+        "word" / "number" for the token at position k of a line (words = the
+        line's dictionary keys), or None if it isn't a digit-word candidate.
+        Shared by prediction and the experiment's counts. Before the strategy,
+        two protections read a number: another number within two words
+        (lists, math: "216 = 3 fe 72"), or a next word that usually follows
+        numbers (units, currencies, counted nouns: "72 kg", "72 geneh").
+        """
         d = digit_word_candidate(token, self.case_sensitive)
         if d is None or d not in self.digit_words:
-            return out
+            return None
+        if any(_NUMBER.match(words[j]) for j in range(max(0, k - 2), min(len(words), k + 3)) if j != k):
+            return "number"
         prev, nxt = _neighbours(words, k)
-        if self.digit_reading(d, prev, nxt) != "word":
+        if self._context_key(nxt) in self.number_followers:
+            return "number"
+        return self.digit_reading(d, prev, nxt)
+
+    def _digit_word(self, words: Sequence[str], k: int, token: str, out: str) -> str:
+        """Read a digit-only token as its learned Arabizi word when reading_at says so."""
+        if self.reading_at(words, k, token) != "word":
             return out
+        d = digit_word_candidate(token, self.case_sensitive)
         lead, _, trail = split_token(token)
         word = self.digit_words[d]["word"]
         return map_punct(lead) + word + self._trail(word, trail)
@@ -778,7 +810,7 @@ class NgramBaseline:
         folder.mkdir(parents=True, exist_ok=True)
         weights = {"dictionary": self.dictionary, "char_ngrams": self.mapper.to_dict(),
                    "attach_words": self.attach_words, "context_rules": self.context_rules,
-                   "digit_words": self.digit_words}
+                   "digit_words": self.digit_words, "number_followers": sorted(self.number_followers)}
         (folder / "weights.json").write_text(json.dumps(weights, ensure_ascii=False), encoding="utf-8")
         (folder / "config.yaml").write_text(
             yaml.safe_dump(self.config, allow_unicode=True, sort_keys=False), encoding="utf-8")
@@ -793,5 +825,6 @@ class NgramBaseline:
         model.attach_words = weights.get("attach_words", [])
         model.context_rules = weights.get("context_rules", {})
         model.digit_words = weights.get("digit_words", {})
+        model.number_followers = set(weights.get("number_followers", []))
         model.mapper = CharNgramMapper.from_dict(weights["char_ngrams"])
         return model

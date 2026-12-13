@@ -56,10 +56,7 @@ def count_readings(model: NgramBaseline, rows) -> int:
         toks = line.split()
         keys = model._line_keys(toks)
         for k, tok in enumerate(toks):
-            d = digit_word_candidate(tok)
-            if d in model.digit_words:
-                prev, nxt = _neighbours(keys, k)
-                n += model.digit_reading(d, prev, nxt) == "word"
+            n += model.reading_at(keys, k, tok) == "word"          # same decision as prediction
     return n
 
 
