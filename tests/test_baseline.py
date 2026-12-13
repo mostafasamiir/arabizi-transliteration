@@ -116,3 +116,16 @@ def test_m1_case_sensitive_switch():
     cased.fit(chunks)
     assert cased.dictionary == {"Masr": "مصر", "masr": "مصر"}
     assert cased.translate_word("Masr") == "مصر"
+
+
+def test_m1_numbers_keep_their_value_even_with_a_wrong_dictionary():
+    m = _model()
+    m.dictionary.update({"1289": "عام", "5881": "١٨٨١", "3.75": "تلاتة", "7'2": "حق"})
+    digits = lambda s: "".join(chr(0x0660 + int(c)) if c.isdigit() else c for c in s)
+    assert m.predict(["1289"])[0] == digits("1289")
+    assert m.predict(["5881"])[0] == digits("5881")
+    assert m.predict(["3.75"])[0] == digits("3.75")
+    assert m.predict(["50%"])[0] == digits("50") + chr(0x066A)
+    assert m.predict(["1,250,000"])[0] == digits("1") + chr(0x060C) + digits("250") + chr(0x060C) + digits("000")
+    # An Arabizi word made of digits and an apostrophe still uses the dictionary.
+    assert m.predict(["7'2"])[0] == "حق"

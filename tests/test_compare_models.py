@@ -12,7 +12,8 @@ from scripts.compare_models import comparison_table, load_results, main
 def result(run, model, cer, wer=0.3, em=0.0, ckpt=None):
     return {"run_name": run, "owner": "Member 3", "model": model, "features": "F3", "train_data": "tune",
             "train_steps": 100, "dev_cer": cer, "dev_wer": wer, "dev_exact_match": em, "train_time_min": 5,
-            "checkpoint_path": ckpt or f"checkpoints/{run}", "config_path": "configs/x.yaml", "notes": "a | b"}
+            "checkpoint_path": ckpt or f"checkpoints/{run}", "config_path": "configs/x.yaml", "notes": "a | b",
+            "dev_input": "Franco_clean"}
 
 
 def write(folder, data):
@@ -64,3 +65,32 @@ def test_cli_writes_tables_plots_and_training_curves(tmp_path, capsys):
     assert "m3_f3f4_2026-12-10_b" in capsys.readouterr().out
     with pytest.raises(FileNotFoundError):
         main(["--results-dir", str(tmp_path / "empty")])
+
+
+def test_runs_from_another_dev_input_are_not_ranked(tmp_path, capsys):
+    from scripts.compare_models import split_by_protocol
+    res = tmp_path / "results"
+    old = result("m1_f1_2026-12-08_old", "M1", 0.05)
+    del old["dev_input"]                                   # predicted from raw Franco
+    write(res, old)
+    write(res, result("m1_f1_2026-12-13_new", "M1", 0.12))
+    current, other = split_by_protocol(load_results(res))
+    assert [r["run_name"] for r in current] == ["m1_f1_2026-12-13_new"]
+    assert [r["run_name"] for r in other] == ["m1_f1_2026-12-08_old"]
+    assert main(["--results-dir", str(res), "--out-dir", str(tmp_path / "out"), "--no-plots"]) == 0
+    table = (tmp_path / "out" / "comparison.md").read_text(encoding="utf-8")
+    assert "m1_f1_2026-12-13_new" in table and "m1_f1_2026-12-08_old" not in table
+    assert "Not ranked" in capsys.readouterr().out
+    only_old = tmp_path / "only_old"
+    write(only_old, old)
+    with pytest.raises(ValueError):
+        main(["--results-dir", str(only_old), "--out-dir", str(tmp_path / "out2"), "--no-plots"])
+
+
+def test_comparison_table_itself_filters_protocol():
+    # The notebook calls comparison_table() directly; it must rank the same runs as the CLI.
+    old = result("m1_f1_2026-12-08_old", "M1", 0.05)
+    del old["dev_input"]
+    rows = [{**old, "split": "dev"}, {**result("m1_f1_2026-12-13_new", "M1", 0.12), "split": "dev"}]
+    assert [r["run_name"] for r in comparison_table(rows)] == ["m1_f1_2026-12-13_new"]
+    assert len(comparison_table(rows, include_other_protocols=True)) == 2

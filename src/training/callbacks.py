@@ -175,10 +175,14 @@ class BestTracker:
 # ---------------------------------------------------------------------------
 
 def read_dev_rows(path: str | Path) -> tuple[list[int], list[str], list[str]]:
-    """Read ``ID, Franco, Egyptian`` from a ``rows_<split>.parquet`` file.
+    """Read ``ID, Franco_clean, Egyptian`` from a ``rows_<split>.parquet`` file.
 
-    The **raw** ``Franco`` column is used on purpose: ``model.predict`` must do
-    its own cleaning and chunking (INTERFACES.md §7), exactly as on test day.
+    The model input is ``Franco_clean`` (INTERFACES.md §8.1), the text paired
+    with the reference: the clean stage removed copied foreign words (P7)
+    from ``Franco_clean`` and ``Egyptian`` together, while the raw ``Franco``
+    column still has them (59 of 188 dev_small rows). ``model.predict`` still
+    does its own cleaning and chunking, exactly as on test day;
+    ``clean_franco`` leaves ``Franco_clean`` unchanged.
     """
     try:
         import pyarrow.parquet as pq
@@ -187,9 +191,9 @@ def read_dev_rows(path: str | Path) -> tuple[list[int], list[str], list[str]]:
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(f"dev rows not found: {path}")
-    table = pq.read_table(path, columns=["ID", "Franco", "Egyptian"])
+    table = pq.read_table(path, columns=["ID", "Franco_clean", "Egyptian"])
     ids = [int(x) for x in table["ID"].to_pylist()]
-    franco = table["Franco"].to_pylist()
+    franco = table["Franco_clean"].to_pylist()
     egyptian = table["Egyptian"].to_pylist()
     if not ids:
         raise ValueError(f"{path} has no rows")

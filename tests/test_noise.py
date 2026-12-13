@@ -195,3 +195,74 @@ def test_metrics_format_dev_answers_like_the_test():
     # A dev answer written with % and a correct prediction with the Arabic sign match.
     m = corpus_metrics(["نسبة 50%"], ["نسبة " + AR[5] + AR[0] + chr(0x066A)])
     assert m["cer"] == 0.0 and m["exact_matches"] == 1
+
+
+def test_faq_exclusion_reason_and_test_like_scoring(tmp_path):
+    import pytest
+    from src.preprocessing.noise import (
+        TEST_LIKE_ARABIC, TEST_LIKE_LATIN, TEST_LIKE_NUMBER, faq_exclusion_reason,
+    )
+    assert faq_exclusion_reason("ana gay", "أنا جاي") is None
+    assert faq_exclusion_reason("el DNA", "الـ DNA") == TEST_LIKE_LATIN
+    assert faq_exclusion_reason("khلال", "خلال") == TEST_LIKE_ARABIC
+    assert faq_exclusion_reason("4 ayam", "أربع أيام") == TEST_LIKE_NUMBER
+    assert faq_exclusion_reason("4 ayam", AR[4] + " أيام") is None
+    # Arabic punctuation alone is not an Arabic word.
+    assert faq_exclusion_reason("dah" + chr(0x060C) + " tamam", "ده، تمام") is None
+
+    import score_test_like
+    dev = tmp_path / "rows_dev.parquet"
+    pq.write_table(pa.Table.from_pydict({
+        "ID": [1, 2, 3],
+        "Franco": ["ana", "el DNA", "ana في gay"],            # raw column
+        "Franco_clean": ["ana", "el DNA", "ana gay"],         # P7 removed the copied word
+        "Egyptian": ["أنا", "الـ DNA", "أنا جاي"],
+    }), dev)
+    d = score_test_like.load_dev(dev)
+    assert d["reason"] == [None, TEST_LIKE_LATIN, None]
+    assert d["untouched"] == [True, True, False]
+
+    def preds(name, franco, ids=(1, 2, 3), refs=("أنا", "الـ DNA", "أنا جاي")):
+        p = tmp_path / f"m1_f1_2026-12-13_{name}_predictions.parquet"
+        pq.write_table(pa.Table.from_pydict({"ID": list(ids), "Franco": list(franco), "Egyptian": list(refs),
+                                             "Predicted": ["أنا", "الـ دي إن إيه", "أنا جاي"][:len(ids)]}), p)
+        return p
+
+    r = score_test_like.score_file(preds("paired", ["ana", "el DNA", "ana gay"]), d)
+    assert r["input"] == "paired (Franco_clean)"
+    assert r["test_like"]["rows"] == 2 and r["test_like"]["cer"] == 0.0 and r["full_dev"]["cer"] > 0
+    assert r["untouched_by_p7"]["rows"] == 2
+
+    raw = preds("raw", ["ana", "el DNA", "ana في gay"])
+    with pytest.raises(score_test_like.StaleFile):
+        score_test_like.score_file(raw, d)
+    assert score_test_like.score_file(raw, d, allow_raw=True)["input"] == "raw input"
+    with pytest.raises(score_test_like.StaleFile):                 # older split: other IDs
+        score_test_like.score_file(preds("old", ["ana", "el DNA"], ids=(1, 2), refs=("أنا", "الـ DNA")), d)
+
+
+def test_dev_small_evaluator_reads_the_paired_input(tmp_path):
+    # Regression: the training callback must read Franco_clean, not raw Franco (INTERFACES §8.1).
+    from src.training.callbacks import read_dev_rows
+    p = tmp_path / "rows_dev_small.parquet"
+    pq.write_table(pa.Table.from_pydict({"ID": [1], "Franco": ["ana في gay"], "Franco_clean": ["ana gay"],
+                                         "Egyptian": ["أنا جاي"]}), p)
+    ids, franco, egyptian = read_dev_rows(p)
+    assert (ids, franco, egyptian) == ([1], ["ana gay"], ["أنا جاي"])
+
+
+def test_number_check_compares_values_not_just_presence():
+    from src.preprocessing.noise import TEST_LIKE_NUMBER, faq_exclusion_reason
+    five_as_word = AR[4] + " وخمسة"
+    assert faq_exclusion_reason("4 5", five_as_word) == TEST_LIKE_NUMBER      # was wrongly accepted
+    assert faq_exclusion_reason("4 5", AR[4] + " " + AR[5]) is None
+    assert faq_exclusion_reason("4 4", AR[4]) == TEST_LIKE_NUMBER             # counts matter
+
+
+def test_number_check_handles_percent_and_decimals():
+    from src.preprocessing.noise import TEST_LIKE_NUMBER, faq_exclusion_reason
+    assert faq_exclusion_reason("50%", "خمسين بالمية") == TEST_LIKE_NUMBER
+    assert faq_exclusion_reason("50%", AR[5] + AR[0] + chr(0x066A)) is None
+    assert faq_exclusion_reason("3.75", AR[3] + AR[7] + AR[5]) == TEST_LIKE_NUMBER
+    assert faq_exclusion_reason("3.75", AR[3] + "." + AR[7] + AR[5]) is None
+    assert faq_exclusion_reason("12:30 w 2024.", AR[1] + AR[2] + ":" + AR[3] + AR[0] + " و " + AR[2] + AR[0] + AR[2] + AR[4] + ".") is None

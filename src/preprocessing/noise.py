@@ -27,11 +27,18 @@ Two tools, used in this order:
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 ARABIC_LETTER = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]")
 LATIN_LETTER = re.compile(r"[A-Za-z]")
+# NOTE: ARABIC_LETTER is the whole Arabic block, so it also matches Arabic
+# punctuation, digits and tanween (dah،, 3adaً). The frozen pipeline (data
+# version 2) used it as is: about 0.17% of training Franco characters were
+# dropped as "foreign word left" for punctuation alone. Kept for
+# reproducibility; new checks use ARABIC_WORD_LETTER (letters only).
+ARABIC_WORD_LETTER = re.compile(r"[\u0621-\u063A\u0641-\u064A\u066E-\u066F\u0671-\u06D3\u06FA-\u06FF\uFB50-\uFDFF\uFE70-\uFEFC]")
 
 # Characters stripped from a word's edges before comparing it with a word on
 # the other side: brackets, quotes and sentence punctuation in both scripts.
@@ -262,4 +269,92 @@ def noise_reason(franco_piece: str, egyptian_piece: str) -> Optional[str]:
         return NOISE_FOREIGN
     if _NUMBER_TOKEN.search(franco_piece) and not _ANY_DIGIT.search(egyptian_piece):
         return NOISE_NUMBER_WORDS
+    return None
+
+
+# Number values, for the test-like check: every Franco number must appear
+# with the same value in the answer, as often as in the Franco. Separators and
+# digit scripts are ignored ("1,250,000" = "\u0661\u060c\u0662..."), so "4 5" against
+# "\u0664 \u0648\u062e\u0645\u0633\u0629" (4, then five as a word) is caught.
+_ANSWER_NUMBER = re.compile(r"[0-9\u0660-\u0669\u06F0-\u06F9]+(?:[.,:/\-\u060C\u066B][0-9\u0660-\u0669\u06F0-\u06F9]+)*")
+_TO_ASCII_DIGIT = {**{0x0660 + d: str(d) for d in range(10)}, **{0x06F0 + d: str(d) for d in range(10)}}
+
+
+# The Franco side of the value check: a whole number token, also with a
+# percent sign (50%). Separate from _NUMBER_TOKEN, which the frozen chunk
+# stage uses and must not change.
+_FRANCO_NUMBER = re.compile(r"(?:^|(?<=\s))[(\[]?\d+(?:[.,:/-]\d+)*%?(?=[)\].,!?;:]*(?:\s|$))")
+
+
+def _value(number: str) -> str:
+    """
+    The value of a number as text: digits in one script, grouping commas
+    dropped, the decimal point and : / - kept, a percent sign ignored
+    (3.75 and 375 differ; 1,250,000 equals its Arabic-comma form).
+    """
+    s = number.translate(_TO_ASCII_DIGIT).replace(chr(0x066B), ".").replace(chr(0x060C), ",")
+    s = s.strip(" ([!?;)]").rstrip("%" + chr(0x066A)).strip(".,:")
+    return s.replace(",", "")
+
+
+def numbers_missing(franco: str, answer: str) -> "Counter":
+    """
+    Franco number values that the answer does not contain (with counts).
+
+    >>> sorted(numbers_missing("4 5", "\u0664 \u0648\u062e\u0645\u0633\u0629").elements())
+    ['5']
+    >>> numbers_missing("1,250,000 w 3.75", "\u0661\u060c\u0662\u0665\u0660\u060c\u0660\u0660\u0660 \u0648 \u0663.\u0667\u0665")
+    Counter()
+    """
+    fr = Counter(_value(m.group()) for m in _FRANCO_NUMBER.finditer(franco))
+    ans = Counter(_value(m.group()) for m in _ANSWER_NUMBER.finditer(answer))
+    return fr - ans
+
+
+# ---------------------------------------------------------------------------
+# Test-like dev rows (Project FAQ, 2026-12-13)
+# ---------------------------------------------------------------------------
+# The FAQ says the hidden test set has no Latin words left in the Arabic (Q1),
+# no Arabic words in the Franco (Q2), and every Franco number written with
+# digits in the Arabic (Q5). The dev rows that still break one of these rules
+# cannot occur in the test, so the "test-like" dev score leaves them out. It
+# is reported NEXT TO the official full-dev score (INTERFACES.md §8.1), never
+# instead of it.
+
+TEST_LIKE_LATIN = "Latin word in the answer (FAQ Q1)"
+TEST_LIKE_ARABIC = "Arabic script in the Franco (FAQ Q2)"
+TEST_LIKE_NUMBER = "number written as words (FAQ Q5)"
+
+
+def faq_exclusion_reason(franco_clean: str, reference: str) -> Optional[str]:
+    """
+    Why a dev row could not occur in the test set, or None if it could.
+
+    `reference` is the answer as stored (digits are compared in any form).
+    The number check pairs lines when both sides have the same number of
+    non-empty lines, otherwise it looks at the whole row.
+
+    >>> faq_exclusion_reason("ana gay", "أنا جاي") is None
+    True
+    >>> faq_exclusion_reason("el DNA", "الـ DNA")
+    'Latin word in the answer (FAQ Q1)'
+    >>> faq_exclusion_reason("felدرس dah", "في الدرس ده")
+    'Arabic script in the Franco (FAQ Q2)'
+    >>> faq_exclusion_reason("ah, tamam، 3adaً", "آه، تمام، عادةً") is None   # Arabic comma, tanween
+    True
+    >>> faq_exclusion_reason("ba2alhom 4 ayam", "بقالهم أربع أيام")
+    'number written as words (FAQ Q5)'
+    >>> faq_exclusion_reason("sana 2024\\nfe 4 ayam", "سنة 2024\\nفي 4 أيام") is None
+    True
+    """
+    if LATIN_LETTER.search(reference):
+        return TEST_LIKE_LATIN
+    if ARABIC_WORD_LETTER.search(franco_clean):
+        return TEST_LIKE_ARABIC
+    fr_lines = [l for l in franco_clean.split("\n") if l.strip()]
+    eg_lines = [l for l in reference.split("\n") if l.strip()]
+    pairs = zip(fr_lines, eg_lines) if len(fr_lines) == len(eg_lines) else [(franco_clean, reference)]
+    for f, e in pairs:
+        if numbers_missing(f, e):
+            return TEST_LIKE_NUMBER
     return None

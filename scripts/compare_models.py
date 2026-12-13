@@ -39,6 +39,20 @@ REQUIRED = ("run_name", "owner", "model", "features", "train_data", "train_steps
 COLUMNS = ("rank", "run_name", "model", "features", "train_data", "train_steps", "train_time_min",
            "dev_cer", "dev_wer", "dev_exact_match", "split", "best_of_model", "owner", "notes")
 
+# Dev input protocol (INTERFACES §8.1). Results files without "dev_input" were
+# predicted from the raw Franco column (before 2026-12-13) and are not ranked
+# against runs that used Franco_clean.
+DEV_INPUT = "Franco_clean"
+OLD_INPUT = "raw Franco (no dev_input field)"
+
+
+def split_by_protocol(rows: list[dict]) -> "tuple[list[dict], list[dict]]":
+    """(runs that used the current dev input, runs that did not)."""
+    current = [r for r in rows if r.get("dev_input", OLD_INPUT) == DEV_INPUT]
+    other = [r for r in rows if r.get("dev_input", OLD_INPUT) != DEV_INPUT]
+    return current, other
+
+
 # Reference categorical palette (validated: fixed order, never cycled), light mode.
 SERIES = ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647")
 TEXT_PRIMARY, TEXT_SECONDARY, GRID = "#191919", "#666666", "#e6e6e6"
@@ -75,8 +89,16 @@ def load_results(results_dir: Path, *, include_dev_small: bool = False) -> list[
     return rows
 
 
-def comparison_table(rows: list[dict]) -> list[dict]:
-    """Sort by dev CER (official dev first), rank official runs, mark the best run of each model."""
+def comparison_table(rows: list[dict], *, include_other_protocols: bool = False) -> list[dict]:
+    """
+    Sort by dev CER (official dev first), rank official runs, mark the best run of each model.
+
+    Only runs that used the current dev input (Franco_clean, INTERFACES §8.1)
+    are kept, so the CLI and the notebook rank the same runs; pass
+    include_other_protocols=True to see old runs (never for the final choice).
+    """
+    if not include_other_protocols:
+        rows, _ = split_by_protocol(rows)
     official = sorted((r for r in rows if r["split"] == "dev"), key=lambda r: (r["dev_cer"], r["run_name"]))
     diagnostic = sorted((r for r in rows if r["split"] != "dev"), key=lambda r: (r["dev_cer"], r["run_name"]))
     best: set[str] = set()
@@ -330,7 +352,14 @@ def main(argv: list[str] | None = None) -> int:
     if not rows:
         raise FileNotFoundError(f"no results files found in {args.results_dir} "
                                 "(run scripts/evaluate.py first)")
-    table = comparison_table(rows)
+    current, other = split_by_protocol(rows)
+    if other:
+        print(f"Not ranked ({len(other)} run(s) with another dev input; re-run scripts/evaluate.py): "
+              + ", ".join(f"{r['run_name']} [{r.get('dev_input', OLD_INPUT)}]" for r in other))
+    if not current:
+        raise ValueError("no results files use the current dev input (Franco_clean); "
+                         "re-run scripts/evaluate.py before comparing")
+    table = comparison_table(current)
     out_dir = args.out_dir or (args.results_dir / "comparison")
     write_tables(table, out_dir)
     written = ["comparison.csv", "comparison.md", "best_per_model.md"]

@@ -90,7 +90,15 @@ def main() -> int:
     if args.tune:
         ids_file = data_dir / base["paths"]["splits_dir"] / "train_tune_chunk_ids.txt"
         tune_ids = {line.strip() for line in ids_file.read_text(encoding="utf-8").splitlines() if line.strip()}
-    fit_stats = model.fit(read_chunks(data_dir / base["paths"]["chunks_train"], cfg["data"]["max_chunks"], tune_ids))
+    used = 0
+
+    def counted(chunks):
+        nonlocal used
+        for pair in chunks:
+            used += 1
+            yield pair
+
+    fit_stats = model.fit(counted(read_chunks(data_dir / base["paths"]["chunks_train"], cfg["data"]["max_chunks"], tune_ids)))
     build_min = (time.time() - started) / 60
     print(f"Built in {build_min:.1f} min: {fit_stats}")
 
@@ -98,23 +106,26 @@ def main() -> int:
     model.save(ckpt)
 
     dev_path = Path(args.dev) if args.dev else data_dir / base["paths"]["rows_dev"]
-    dev = pq.read_table(dev_path, columns=["ID", "Franco", "Egyptian"]).to_pydict()
+    # Input = Franco_clean, the side paired with the reference (INTERFACES §8.1,
+    # same as scripts/evaluate.py); the predictions file stores that input.
+    dev = pq.read_table(dev_path, columns=["ID", "Franco_clean", "Egyptian"]).to_pydict()
     t = time.time()
-    predicted = model.predict(dev["Franco"])
+    predicted = model.predict(dev["Franco_clean"])
     predict_s = time.time() - t
     scores = official_scores(dev["ID"], predicted, dev["Egyptian"])
 
     results_dir = Path("experiments/results")
     results_dir.mkdir(parents=True, exist_ok=True)
     pq.write_table(
-        pa.table({"ID": dev["ID"], "Franco": dev["Franco"], "Egyptian": dev["Egyptian"], "Predicted": predicted}),
+        pa.table({"ID": dev["ID"], "Franco": dev["Franco_clean"], "Egyptian": dev["Egyptian"], "Predicted": predicted}),
         results_dir / f"{run_name}_predictions.parquet",
     )
     result = {
         "run_name": run_name, "owner": "Member 1", "model": "M1", "features": "F1",
-        "train_data": (f"train_tune subset ({len(tune_ids):,} chunks)" if tune_ids is not None
-                       else f"first {cfg['data']['max_chunks']:,} chunks of chunks_train"),
+        "train_data": (f"train_tune subset ({used:,} chunks)" if tune_ids is not None
+                       else f"{used:,} chunks of chunks_train (limit {cfg['data']['max_chunks']:,})"),
         "train_steps": 0,
+        "dev_input": "Franco_clean",                 # INTERFACES §8.1 dev input protocol
         **{k: v for k, v in scores.items() if k.startswith("dev_")},
         "train_time_min": round(build_min, 1),
         "checkpoint_path": str(ckpt).replace("\\", "/"),
