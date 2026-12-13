@@ -71,7 +71,7 @@ def map_punct(text: str) -> str:
     return "".join(PUNCT_MAP.get(ch, ch) for ch in text)
 
 
-def count_word_pairs(chunks: Iterable[Tuple[str, str]]) -> Counter:
+def count_word_pairs(chunks: Iterable[Tuple[str, str]], lower: bool = True) -> Counter:
     """
     Count (franco core lowercased, arabic core) pairs from chunks whose two
     sides have the same number of words.
@@ -86,7 +86,9 @@ def count_word_pairs(chunks: Iterable[Tuple[str, str]]) -> Counter:
         if len(fw) != len(aw):
             continue
         for f, a in zip(fw, aw):
-            f_core = split_token(f)[1].lower()
+            f_core = split_token(f)[1]
+            if lower:
+                f_core = f_core.lower()
             a_core = split_token(a)[1]
             if f_core and a_core:
                 counts[(f_core, a_core)] += 1
@@ -109,6 +111,10 @@ class NgramBaseline:
     def __init__(self, config: dict):
         self.config = config
         self.dictionary: Dict[str, str] = {}
+        # Lowercasing ablation (INTERFACES.md §4): by default Franco words are
+        # looked up lowercased ("Ana" and "ana" share one entry);
+        # case_sensitive keeps them apart. F1 always works on lowercase letters.
+        self.case_sensitive = bool(config.get("dictionary", {}).get("case_sensitive", False))
         ng = config.get("char_ngrams", {})
         self.mapper = CharNgramMapper(
             max_n=ng.get("max_n", 4),
@@ -125,7 +131,7 @@ class NgramBaseline:
         Build the dictionary and the F1 table from (Franco, Arabic) chunks.
         Returns counts for the run report.
         """
-        counts = count_word_pairs(chunks)
+        counts = count_word_pairs(chunks, lower=not self.case_sensitive)
         by_franco: Dict[str, Counter] = defaultdict(Counter)
         for (f, a), n in counts.items():
             by_franco[f][a] += n
@@ -139,7 +145,7 @@ class NgramBaseline:
             share = n / sum(options.values())
             if n >= min_count and share >= min_share:
                 self.dictionary[f] = a
-            if (n >= 3 and share >= 0.5 and _FRANCO_WORD.match(f) and not f.isdigit()
+            if (n >= 3 and share >= 0.5 and _FRANCO_WORD.match(f.lower()) and not f.isdigit()
                     and _ARABIC_WORD.match(a)):
                 ngram_pairs.append((f, a, n))
 
@@ -163,8 +169,8 @@ class NgramBaseline:
             return map_punct(lead)
         if _ARABIC_LETTER.search(core):
             out = core                                   # already Arabic script
-        elif core.lower() in self.dictionary:
-            out = self.dictionary[core.lower()]
+        elif (core if self.case_sensitive else core.lower()) in self.dictionary:
+            out = self.dictionary[core if self.case_sensitive else core.lower()]
         elif not any(ch.isalpha() for ch in core):
             out = core                                   # numbers, times, dates stay as they are
         elif self.decoding == "greedy":

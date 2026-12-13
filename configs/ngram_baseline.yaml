@@ -14,6 +14,9 @@ dictionary:
   min_count: 2
   # ...and that spelling has at least this share of its occurrences.
   min_share: 0.3
+  # Lowercasing ablation (INTERFACES.md §4): false = Franco words are looked up
+  # lowercased ("Ana" = "ana"); true = case kept. See configs/ngram_baseline_cased.yaml.
+  case_sensitive: false
 
 char_ngrams:
   max_n: 4

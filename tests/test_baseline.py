@@ -102,3 +102,17 @@ def test_m1_save_load(tmp_path):
     m2 = NgramBaseline.load(tmp_path / "ckpt")
     rows = ["ana 3ayza el kalam, shokran!"]
     assert m2.predict(rows) == m.predict(rows)
+
+
+def test_m1_case_sensitive_switch():
+    # Lowercasing ablation: by default "Masr" and "masr" share one entry.
+    chunks = [("Masr", "مصر")] * 3 + [("masr", "مصر")] * 3
+    base = {"dictionary": {"min_count": 1, "min_share": 0.3},
+            "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10}}
+    folded = NgramBaseline(base)
+    folded.fit(chunks)
+    assert folded.dictionary == {"masr": "مصر"}
+    cased = NgramBaseline({**base, "dictionary": {**base["dictionary"], "case_sensitive": True}})
+    cased.fit(chunks)
+    assert cased.dictionary == {"Masr": "مصر", "masr": "مصر"}
+    assert cased.translate_word("Masr") == "مصر"
