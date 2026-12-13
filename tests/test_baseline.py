@@ -187,3 +187,11 @@ def test_m1_mark_dedup_handles_tanween_before_alef_and_other_marks():
     assert m.predict(["da2man" + tanween])[0] == "دائم" + tanween + "ا"      # no second tanween
     assert m.predict(["7ass" + fatha])[0] == "حس" + shadda + fatha            # a different mark is kept
     assert m.predict(["7ass" + shadda])[0] == "حس" + shadda                   # the same mark is not doubled
+
+
+def test_m1_mark_dedup_looks_at_the_final_letter_only():
+    fatha = chr(0x064E)
+    m = _model()
+    katab = "ك" + fatha + "ت" + fatha + "ب"                  # fathas on earlier letters only
+    m.dictionary.update({"katab": katab})
+    assert m.predict(["katab" + fatha])[0] == katab + fatha

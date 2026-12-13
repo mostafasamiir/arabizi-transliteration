@@ -64,6 +64,17 @@ _NUMBER = re.compile(r"^\d+(?:[.,:/-]\d+)*%?$")
 _ARABIC_WORD = re.compile(r"^[ء-يً-ْ]+$")
 
 
+def _final_marks(word: str) -> str:
+    """The diacritics on a word's final letter (tanween before a final alef counts)."""
+    i = len(word)
+    while i > 0 and _LEADING_MARKS.fullmatch(word[i - 1]):
+        i -= 1
+    marks = word[i:]
+    if not marks and word[-1:] in ("\u0627", "\u0649") and len(word) >= 2 and word[-2] == "\u064b":
+        marks = "\u064b"
+    return marks
+
+
 def split_token(token: str) -> Tuple[str, str, str]:
     """
     Split a token into (leading punctuation, core, trailing punctuation).
@@ -214,14 +225,14 @@ class NgramBaseline:
         else:
             out = self.mapper.transliterate_viterbi(core)
         # A diacritic typed after the Franco word (tfseelaF) is kept for a word
-        # that lacks it (3adaF -> AdpF), but a mark the learned word already has
-        # at its end is not added again: in the last two letters, so both
-        # tfSylAF and dA}mFA (tanween before the final alef) are covered. A
-        # different mark (a fatha after a final shadda) is kept.
+        # that lacks it (3adaF -> AdpF), but not added again when the word's
+        # FINAL letter already carries it (tfSylAF). Tanween fatha is also
+        # written on the letter before a final alef or alef maqsura (dA}mFA),
+        # so it counts as present there. Marks on earlier letters don't count
+        # (katab with fathas on k and t still gets the final fatha).
         marks = _LEADING_MARKS.match(trail)
         if marks and out:
-            ending = out[-2:]
-            kept = "".join(ch for ch in marks.group() if ch not in ending)
+            kept = "".join(ch for ch in marks.group() if ch not in _final_marks(out))
             trail = kept + trail[marks.end():]
         return map_punct(lead) + out + map_punct(trail)
 
