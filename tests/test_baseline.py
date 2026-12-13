@@ -230,9 +230,14 @@ def test_m1_hyphen_group_keeps_prefix_attachment_and_protects_letters_and_codes(
     assert m.predict(['"el-fanoos'])[0] == '"الفانوس'
     assert m.predict(["(el-rabetet"])[0] == "(الرابطة"
     assert m.predict(['"el-fanoos"'])[0] == '"الفانوس"'
-    # Spelled-out letters stay one token, so the last letter can't attach to the next word (dev 19222)
+    # Spelled-out letters stay one token, so the last letter can't attach to the next word (dev 19222).
+    # "split" mode splits regardless of the dictionary, so only the single-letter rule keeps k-t-b whole.
+    m.hyphens = "split"
+    m.attach = m.attach | {"لل"}
+    m.dictionary.update({"k-t-b": "ك-ت-ب", "lel": "لل", "ketaba": "كتابة"})
     assert m.hyphen_parts("k-t-b") == ["k-t-b"]
-    assert "ب ل" not in m.predict(["k-t-b lel"])[0].replace("-", " ")
+    assert m.predict(["k-t-b lel ketaba"])[0] == "ك-ت-ب للكتابة"
+    m.hyphens = "auto"
     # Codes and all-capital tokens are never split
     for token in ("HLA-B27", "B2-B3", "HLA-DR"):
         assert m.hyphen_parts(token) == [token]
