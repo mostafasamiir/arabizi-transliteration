@@ -1,4 +1,4 @@
-# M2 Experiment: F2 vs. F3
+# M2 Results: BiLSTM + CTC (F2 and F3)
 
 ## What did we compare?
 

@@ -21,8 +21,8 @@ GPU) with dataset version 2. Lower CER and WER are better.
   first 50,000 steps; the last 50,000 gained only 0.4 points. The learning rate was halved three times
   (5e-4 → 6.25e-5) when the curve flattened.
 
-**Compared with the other models** (full dev): M1 ≈ 14.9%, M2 (F3) 11.22% / 23.15%, M3 (F3+F4)
-10.55% / 19.04%. M4 is 0.2 CER points behind M2 but better on WER (whole words), and 0.9 points behind M3.
+**Compared with the other models** (full dev): M1 ≈ 14.9%, full-trained M2 (F3) 10.97% / 22.42%, M3 (F3+F4)
+10.55% / 19.04%. M4 is 0.45 CER points behind M2, but its WER is 0.49 points lower; it is 0.87 CER points behind M3.
 
 ## 2. Decoding time (test-day rule)
 

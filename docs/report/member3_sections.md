@@ -163,21 +163,21 @@ All runs are scored on the same full dev split with the same metric code, and co
 | Model | Features | Run | CER | WER | Exact rows |
 | :--- | :--- | :--- | ---: | ---: | ---: |
 | M1 n-gram baseline | F1 | [TBD] | [TBD: ≈ 14.9%] | [TBD] | [TBD] |
-| M2 BiLSTM-CTC | F3 | `m2_f3_2026-12-12_tune` | 11.22% | 23.15% | 3 / 2,901 |
+| M2 BiLSTM-CTC | F3 | `m2_f3_2026-12-12_full` | 10.97% | 22.42% | 2 / 2,901 |
 | M3 Seq2Seq + attention | F3 + F4 | `m3_f3f4_2026-12-12_full` | **10.55%** | **19.04%** | 1 / 2,901 |
 | M4 Transformer | [TBD] | [TBD] | [TBD] | [TBD] | [TBD] |
 
-M2's numbers are from `docs/M2_F2_F3_COMPARISON.md` (F2: 11.27% / 23.31%). M3's are from `docs/M3_RESULTS.md`.
+M2's final full-training numbers are from `docs/M2_RESULTS.md`; its tuning-run F2/F3 comparison is there too. M3's are from `docs/M3_RESULTS.md`.
 
 **Discussion** (M1 and M4 comparisons to complete when their numbers are in):
 
-- **M3 is currently the best model.** It cuts the CER of M2 by 0.67 points and its WER by 4.1 points.
+- **M3 is currently the best model.** It cuts the CER of full-trained M2 by 0.42 points and its WER by 3.38 points.
   - The WER gap is the larger one: when a seq2seq decoder conditions on what it already wrote, it produces
     whole correct words more often than CTC, which predicts each position independently.
-  - Even with greedy decoding, M3 (10.77%) beats M2.
-- **The runs did not get equal budgets.** M2's best run trained about 115,000 steps on the 200,000-chunk
-  tuning subset (about 37 passes, 225 min). M3's final run made one pass over all 6.5M chunks (102,000 steps,
-  160 min). In the M3 tuning runs, moving from 30,000 tuning steps to one full-data epoch lowered CER from
+  - Even with greedy decoding, M3 (10.77%) beats full-trained M2 (10.97%).
+- **The final runs used the same training data volume (one pass over 6.5M chunks), but took different times.**
+  M2 took 203.55 min and M3 took 160 min because their architectures differ. In the M3 tuning runs,
+  moving from 30,000 tuning steps to one full-data epoch lowered CER from
   11.65% to 10.55%: more distinct training data mattered more than more passes over the same data.
 - **Character vs word level.** For both M2 (F2 vs F3) and M3 (F3 vs F3+F4 vs F3+F4+F5), the character
   representation decides most of the result. Word-level features change CER by about 0.1 point.

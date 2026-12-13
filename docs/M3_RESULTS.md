@@ -14,7 +14,7 @@ WER are better.
   was the last one (step 101,939), so the model was still improving slowly.
 - `dev_small` CER during training fell from 14.0% (5k steps) to 11.5% (30k), 10.7% (65k), and 10.4% (end).
   The scheduler halved the learning rate three times (1e-3 to 1.25e-4) as progress slowed.
-- For comparison: M2 with F3 has 11.22% CER / 23.15% WER (`docs/M2_F2_F3_COMPARISON.md`), and M1 has about 14.9% CER.
+- For comparison: full-trained M2 + F3 has 10.97% CER / 22.42% WER (`docs/M2_RESULTS.md`). The tuning-run F2/F3 feature comparison is also in that file. M1 has about 14.9% CER.
 
 ## 2. Beam search against greedy decoding
 
@@ -27,7 +27,7 @@ Same checkpoint, same 2,901 rows, Kaggle T4:
 
 Beam search removes about 12,000 character errors, but it is about 13 times slower. The test-day rule says to
 use greedy if beam would take over 3 hours. Beam takes about 0.58 s per row, so it fits the rule for test
-sets up to about 18,000 rows. Greedy M3 (10.77%) still beats M2.
+sets up to about 18,000 rows. Greedy M3 (10.77%) also beats full-trained M2 (10.97%).
 
 ## 3. Feature study: characters only vs adding word-level features
 
