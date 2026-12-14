@@ -88,7 +88,8 @@ def main() -> int:
     # Frozen to the setup this experiment was run with (docs/m1_hyphens.md):
     # the dictionary alignment that was the default then. The prefix
     # alignment (docs/m1_alignment.md) came later and is chosen separately.
-    cfg = {**cfg, "dictionary": {**cfg.get("dictionary", {}), "alignment": "equal", "context": False}}
+    cfg = {**cfg, "dictionary": {**cfg.get("dictionary", {}), "alignment": "equal", "context": False,
+                                                     "digit_words": False}}
     data = Path(base["data_dir"]) / "processed"
     started = time.time()
     held, excluded = pick_holdout(data / "rows_train.parquet", args.rows, args.seed)

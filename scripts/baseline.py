@@ -56,6 +56,20 @@ def read_chunks(path: Path, max_chunks: int, only_ids: "set | None" = None):
             yield fr, ar
 
 
+def row_line_pairs(path: Path, only_ids: "set | None" = None):
+    """Yield (Franco line, Arabic line) pairs from rows whose non-empty line counts match."""
+    source = pq.ParquetFile(path)
+    for i in range(source.num_row_groups):
+        t = source.read_row_group(i, columns=["ID", "Franco_clean", "Egyptian"]).to_pydict()
+        for rid, fr, eg in zip(t["ID"], t["Franco_clean"], t["Egyptian"]):
+            if only_ids is not None and rid not in only_ids:
+                continue
+            fl = [l for l in fr.split("\n") if l.strip()]
+            el = [l for l in eg.split("\n") if l.strip()]
+            if len(fl) == len(el):
+                yield from zip(fl, el)
+
+
 def official_scores(ids, predictions, references) -> dict:
     """CER, WER and exact match from the official metrics (INTERFACES.md §8.1)."""
     m = corpus_metrics(references, predictions, reference_ids=ids, prediction_ids=ids)
@@ -104,6 +118,13 @@ def main() -> int:
                       if cfg.get("dictionary", {}).get("context") else None)
     fit_stats = model.fit(counted(read_chunks(chunks_path, cfg["data"]["max_chunks"], tune_ids)),
                           context_chunks=context_chunks)
+    if cfg.get("dictionary", {}).get("digit_words"):
+        # Digit words come from line-aligned training ROWS (the chunk stage
+        # dropped most of their sentences); the tuning run uses only the rows
+        # behind its tuning chunks.
+        tune_rows = {int(c.rsplit("_", 1)[0]) for c in tune_ids} if tune_ids is not None else None
+        fit_stats["digit_words"] = model.fit_digit_words(
+            row_line_pairs(data_dir / base["paths"]["rows_train"], tune_rows))
     build_min = (time.time() - started) / 60
     print(f"Built in {build_min:.1f} min: {fit_stats}")
 

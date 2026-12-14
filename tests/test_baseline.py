@@ -372,3 +372,92 @@ def test_context_rule_shares_are_full_precision():
     m.fit(chunks, context_chunks=chunks)
     share = m.context_rules[">ba3d\tnas"][1]
     assert share == 20 / 30
+
+
+def _digit_model(strategy):
+    cfg = {"dictionary": {"min_count": 1, "min_share": 0.3, "alignment": "prefix", "digit_words": True,
+                          "digit_words_min_count": 50, "digit_words_strategy": strategy},
+           "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10}}
+    n72 = chr(0x0667) + chr(0x0662)
+    rows = ([("lyh 72 fiha", "ليه حق فيها")] * 60 + [("3ndk 72 fe kol 7aga", "عندك حق في كل حاجة")] * 30
+            + [("72 sa3a", n72 + " ساعة")] * 40 + [("sa3'a w sa3a", "ساعة و ساعة")] * 3
+            + [("sana 1289", "سنة " + "".join(chr(0x0660 + int(c)) for c in "1289"))] * 80)
+    m = NgramBaseline(cfg)
+    m.fit(rows)
+    m.fit_digit_words(rows)
+    return m, n72
+
+
+def test_digit_words_learn_counts_and_protect_real_numbers(tmp_path):
+    m, n72 = _digit_model("conservative")
+    entry = m.digit_words["72"]
+    assert entry["word"] == "حق" and entry["prior"] == [90, 40] and "1289" not in m.digit_words
+    ar = lambda s: "".join(chr(0x0660 + int(c)) if c.isdigit() else c for c in s)
+    for strategy in ("majority", "conservative", "hybrid"):
+        m.digit_strategy = strategy
+        # Numbers with a sign, percent, decimal or range never become words
+        assert m.predict(["72% mn el nas"])[0].startswith(n72 + chr(0x066A))
+        assert m.predict(["-72 kg"])[0].startswith("-" + n72)
+        assert m.predict(["72.5%"])[0] == ar("72.5") + chr(0x066A)
+        assert m.predict(["72-76"])[0] == ar("72-76")
+        assert m.predict(["sana 1289"])[0].endswith(ar("1289"))
+        # Word contexts seen in training, also with punctuation around the token
+        assert m.predict(["lyh 72 fiha"])[0] == "ليه حق فيها"
+        assert m.predict(["3ndk 72, ana"])[0].startswith("عندك حق،")
+        # Number contexts, also with a spelling variant of the next word (sa3'a ~ sa3a: same Arabic)
+        assert m.predict(["72 sa3a"])[0] == n72 + " ساعة"
+        assert m.predict(["72 sa3'a"])[0] == n72 + " ساعة"
+        # Both readings in one document, either order
+        assert m.predict(["lyh 72 fiha\n72 sa3a"])[0] == "ليه حق فيها\n" + n72 + " ساعة"
+        assert m.predict(["72 sa3a\nlyh 72 fiha"])[0] == n72 + " ساعة\nليه حق فيها"
+    # Unseen context on both sides: conservative keeps the number; majority falls back to the word
+    m.digit_strategy = "conservative"
+    assert m.predict(["ana 72 trosaykel"])[0].split()[1] == n72
+    m.digit_strategy = "majority"
+    assert m.predict(["ana 72 trosaykel"])[0].split()[1] == "حق"
+    # Save / load keeps the counts; an older checkpoint without counts reads numbers only
+    m.digit_strategy = "conservative"
+    m.save(tmp_path / "ckpt")
+    assert NgramBaseline.load(tmp_path / "ckpt").predict(["lyh 72 fiha"])[0] == "ليه حق فيها"
+    old = NgramBaseline.load(tmp_path / "ckpt")
+    old.digit_words = {"72": {"word": "حق", "default": "word", "rules": {}}}     # E5-era entry
+    assert old.predict(["lyh 72 fiha"])[0] == "ليه " + n72 + " فيها"
+    m.use_digit_words = False
+    assert m.predict(["lyh 72 fiha"])[0] == "ليه " + n72 + " فيها"
+
+
+def test_digit_words_protect_units_and_nearby_numbers():
+    # Review: a strong word context on one side must not win against a unit /
+    # currency on the other side, or inside a calculation (dev 476324).
+    cfg = {"dictionary": {"min_count": 1, "min_share": 0.3, "alignment": "prefix", "digit_words": True,
+                          "digit_words_min_count": 50, "digit_words_strategy": "conservative"},
+           "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10}}
+    ar = lambda s: "".join(chr(0x0660 + int(c)) if c.isdigit() else c for c in s)
+    rows = ([("3ndk 72 fe kol 7aga", "عندك حق في كل حاجة")] * 60
+            + [(f"{n} kg", ar(str(n)) + " كجم") for n in range(10, 40)] * 2
+            + [(f"{n} geneh", ar(str(n)) + " جنيه") for n in range(10, 40)] * 2
+            + [("kg w geneh", "كجم و جنيه")] * 5)
+    m = NgramBaseline(cfg)
+    m.fit(rows)
+    m.fit_digit_words(rows)
+    assert {"كجم", "جنيه"} <= m.number_followers
+    assert m.predict(["3ndk 72 fe kol 7aga"])[0] == "عندك حق في كل حاجة"     # word context still works
+    assert m.predict(["3ndk 72 kg"])[0] == "عندك " + ar("72") + " كجم"
+    assert m.predict(["3ndk 72 geneh"])[0] == "عندك " + ar("72") + " جنيه"
+    assert m.predict(["216 = 3 fe 72"])[0].endswith(ar("72"))                 # another number nearby
+
+
+def test_number_followers_pool_spelling_variants():
+    # kg and kilo each follow a number only 12 times (< 20), but share a translation:
+    # together 24 of 24, so their shared translation qualifies.
+    cfg = {"dictionary": {"min_count": 1, "min_share": 0.3, "alignment": "prefix", "digit_words": True,
+                          "digit_words_min_count": 50},
+           "char_ngrams": {"min_count": 1, "iterations": 1, "train_pairs": 10}}
+    ar = lambda s: "".join(chr(0x0660 + int(c)) for c in s)
+    rows = ([(f"{n} kg", ar(str(n)) + " كجم") for n in range(10, 22)]
+            + [(f"{n} kilo", ar(str(n)) + " كجم") for n in range(30, 42)])
+    m = NgramBaseline(cfg)
+    m.fit(rows)
+    m.fit_digit_words(rows)
+    assert m.dictionary["kg"] == m.dictionary["kilo"] == "كجم"
+    assert "كجم" in m.number_followers

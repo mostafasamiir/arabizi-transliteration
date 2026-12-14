@@ -58,7 +58,8 @@ def main() -> int:
         started = time.time()
         # Frozen to the setup this experiment was run with: no context rules
         # (docs/m1_context.md came later and is chosen separately).
-        run_cfg = {**cfg, "dictionary": {**cfg.get("dictionary", {}), "alignment": alignment, "context": False}}
+        run_cfg = {**cfg, "dictionary": {**cfg.get("dictionary", {}), "alignment": alignment, "context": False,
+                                                         "digit_words": False}}
         model = NgramBaseline(run_cfg)
         stats = model.fit(chunks_without(data / "chunks_train.parquet", excluded))
         hyp = model.predict(src)

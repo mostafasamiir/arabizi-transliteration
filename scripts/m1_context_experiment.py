@@ -49,7 +49,8 @@ def main() -> int:
 
     base = yaml.safe_load(open(args.base_config, encoding="utf-8"))
     cfg = yaml.safe_load(open(args.config, encoding="utf-8"))
-    cfg = {**cfg, "dictionary": {**cfg.get("dictionary", {}), "context": True, "context_min_share": min(THRESHOLDS)}}
+    cfg = {**cfg, "dictionary": {**cfg.get("dictionary", {}), "context": True, "context_min_share": min(THRESHOLDS),
+                                                 "digit_words": False}}
     data = Path(base["data_dir"]) / "processed"
     held, excluded = pick_holdout(data / "rows_train.parquet", args.rows, args.seed)
     ids = sorted(held)

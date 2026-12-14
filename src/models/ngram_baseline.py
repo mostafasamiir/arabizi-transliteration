@@ -267,6 +267,77 @@ def _neighbours(words: Sequence[str], k: int) -> Tuple[str, str]:
     return (words[i] if i >= 0 else "<s>"), (words[j] if j < len(words) else "</s>")
 
 
+# Arabizi words written only with digits (72 = haq; the TA confirmed they
+# exist). Learned from line-aligned TRAINING ROWS, because the chunk stage
+# dropped most sentences where a Franco number had no Arabic digit.
+_DIGITS_ONLY = re.compile(r"^\d+$")
+_ANY_ARABIC_DIGIT = re.compile("[0-9\u0660-\u0669\u06F0-\u06F9]")
+_ARABIC_LETTER_ONLY = re.compile("[\u0621-\u063A\u0641-\u064A]")
+NUMBER_READING = "#"
+DIGIT_STRATEGIES = ("majority", "conservative", "hybrid")
+# Punctuation that may surround a digit WORD: ordinary sentence punctuation
+# and brackets / quotes. Anything else (%, a sign, a currency symbol, a
+# decimal or range part) makes the token a number, always.
+_WORD_LEAD = set("(\"'\u00ab[")
+_WORD_TRAIL = set(".,!?;:)\"'\u00bb]\u060c\u061f\u061b")
+
+
+def digit_word_candidate(token: str, case_sensitive: bool = False) -> "str | None":
+    """
+    The digit-only core of a token that may be an Arabizi digit word, or None.
+    Decided on the ORIGINAL token, so 72%, -72, +72, 72.5, 72-76 stay numbers.
+
+    >>> [digit_word_candidate(t) for t in ("72", "72,", "(72)", "72%", "-72", "72.5", "72-76", "7a2")]
+    ['72', '72', '72', None, None, None, None, None]
+    """
+    lead, core, trail = split_token(token)
+    if not _DIGITS_ONLY.match(core):
+        return None
+    if any(ch not in _WORD_LEAD for ch in lead) or any(ch not in _WORD_TRAIL for ch in trail):
+        return None
+    return core
+
+
+def count_digit_readings(line_pairs: Iterable[Tuple[str, str]], lower: bool = True,
+                         alignment: str = "prefix",
+                         followers: "Tuple[Counter, Counter] | None" = None) -> "Tuple[Counter, Counter, Counter]":
+    """
+    How each digit-only Franco token was written in the Arabic: as a number
+    ("#": the aligned Arabic word has a digit) or as a word (that word).
+    Also by previous / next Franco word. Returns (readings, before, after).
+
+    >>> r, b, a = count_digit_readings([("lyh 72 fiha", "ليه حق فيها"), ("72 sa3a", "٧٢ ساعة")])
+    >>> r[("72", "حق")], r[("72", "#")], a[("72", "sa3a", "#")]
+    (1, 1, 1)
+    """
+    readings: Counter = Counter()
+    before: Counter = Counter()
+    after: Counter = Counter()
+    for seq in aligned_sequences(line_pairs, lower, alignment):
+        franco = [f for f, _ in seq]
+        if followers is not None:
+            # (times right after a number, times seen) per Franco word
+            after_number, seen = followers
+            seen.update(franco)
+            # only after a token the Arabic wrote as a number (not 72 = haq)
+            after_number.update(franco[k + 1] for k in range(len(franco) - 1)
+                                if _NUMBER.match(franco[k]) and _ANY_ARABIC_DIGIT.search(seq[k][1]))
+        for k, (f, a) in enumerate(seq):
+            if not (_DIGITS_ONLY.match(f) and a):
+                continue
+            if _ANY_ARABIC_DIGIT.search(a):
+                r = NUMBER_READING
+            elif _ARABIC_LETTER_ONLY.search(a):
+                r = a
+            else:
+                continue
+            p, n = _neighbours(franco, k)
+            readings[(f, r)] += 1
+            before[(p, f, r)] += 1
+            after[(f, n, r)] += 1
+    return readings, before, after
+
+
 def count_context(chunks: Iterable[Tuple[str, str]], words: set, lower: bool = True,
                   alignment: str = "equal") -> "Tuple[Counter, Counter]":
     """
@@ -317,6 +388,15 @@ class NgramBaseline:
         self.use_context = bool(c_cfg.get("context", False))
         self.context_min_count = int(c_cfg.get("context_min_count", 5))
         self.context_min_share = float(c_cfg.get("context_min_share", 0.6))
+        # Digit words (dictionary.digit_words): {token: {"word", "default",
+        # "rules"}}; learned by fit_digit_words() from line-aligned train rows.
+        self.use_digit_words = bool(c_cfg.get("digit_words", False))
+        self.digit_min_count = int(c_cfg.get("digit_words_min_count", 50))
+        self.digit_strategy = c_cfg.get("digit_words_strategy", "conservative")
+        if self.digit_strategy not in DIGIT_STRATEGIES:
+            raise ValueError(f"digit_words_strategy must be one of {DIGIT_STRATEGIES}, got {self.digit_strategy!r}")
+        self.digit_words: Dict[str, dict] = {}
+        self.number_followers: set = set()        # learned in fit_digit_words()
         # Lowercasing ablation (INTERFACES.md §4): by default Franco words are
         # looked up lowercased ("Ana" and "ana" share one entry);
         # case_sensitive keeps them apart. F1 always works on lowercase letters.
@@ -538,6 +618,127 @@ class NgramBaseline:
             return None
         return max(found, key=lambda r: r[1])[0]
 
+    def fit_digit_words(self, line_pairs: Iterable[Tuple[str, str]]) -> int:
+        """
+        Learn which digit-only tokens can be Arabizi words. A token qualifies
+        when it was written as an Arabic word at least digit_words_min_count
+        times and one word has >= 80% of those readings (72 -> haq). For each
+        qualifying token the counts are kept: overall (word vs number) and by
+        previous / next context word. Context words are keyed by their
+        dictionary translation, so spelling variants share evidence
+        (sa3a and sa3'a both count as the Arabic word for "hour").
+        Which reading wins is decided at prediction by digit_words_strategy.
+        Returns the number of qualifying tokens.
+        """
+        after_number, seen = Counter(), Counter()
+        readings, before, after = count_digit_readings(
+            line_pairs, lower=not self.case_sensitive, alignment=self.alignment,
+            followers=(after_number, seen))
+        # Words that usually come right after a number (units, currencies,
+        # counted nouns): at least 30% of their 20+ occurrences. Keyed like
+        # the contexts, so spelling variants share the evidence.
+        # Spelling variants are pooled FIRST (kg and kilo both count for their
+        # shared translation), then the thresholds apply to the totals.
+        after_key, seen_key = Counter(), Counter()
+        for w, n in seen.items():
+            seen_key[self._context_key(w)] += n
+        for w, n in after_number.items():
+            after_key[self._context_key(w)] += n
+        self.number_followers = {k for k, n in after_key.items()
+                                 if seen_key[k] >= 20 and n / seen_key[k] >= 0.3}
+        by_token: Dict[str, Counter] = defaultdict(Counter)
+        for (d, r), n in readings.items():
+            by_token[d][r] += n
+        self.digit_words = {}
+        for d, opts in by_token.items():
+            numbers = opts[NUMBER_READING]
+            words = Counter({r: n for r, n in opts.items() if r != NUMBER_READING})
+            total_words = sum(words.values())
+            if total_words < self.digit_min_count:
+                continue
+            word, n_word = words.most_common(1)[0]
+            if n_word / total_words < 0.8:
+                continue
+            ctx: Dict[str, List[int]] = {}
+            for side, counts in (("<", before), (">", after)):
+                for (x, y, r), n in counts.items():
+                    if (y if side == "<" else x) != d:
+                        continue
+                    key = side + self._context_key(x if side == "<" else y)
+                    c = ctx.setdefault(key, [0, 0])
+                    c[0 if r != NUMBER_READING else 1] += n
+            self.digit_words[d] = {"word": word, "prior": [total_words, numbers], "ctx": ctx}
+        return len(self.digit_words)
+
+    def _context_key(self, franco_word: str) -> str:
+        """A neighbour word as context: its dictionary translation if known, else itself."""
+        return self.dictionary.get(franco_word, franco_word)
+
+    def digit_reading(self, d: str, prev: str, nxt: str) -> str:
+        """
+        "word" or "number" for digit token d between Franco words prev and nxt,
+        following digit_words_strategy:
+          majority     - the more frequent reading, unless a context chose the
+                         other one >= 80% of >= 5 times
+          conservative - number, unless a context chose the word >= 80% of
+                         >= 5 times (and no context strongly chose the number)
+          hybrid       - naive Bayes: prior odds times the likelihood ratio of
+                         each context (add-one smoothing); word if odds > 1
+        """
+        entry = self.digit_words.get(d)
+        if not entry or "prior" not in entry:
+            return "number"
+        n_word, n_num = entry["prior"]
+        ctxs = [entry["ctx"].get("<" + self._context_key(prev)), entry["ctx"].get(">" + self._context_key(nxt))]
+        strong = set()
+        for c in ctxs:
+            if c and sum(c) >= 5:
+                share_word = c[0] / sum(c)
+                if share_word >= 0.8:
+                    strong.add("word")
+                elif share_word <= 0.2:
+                    strong.add("number")
+        if self.digit_strategy == "majority":
+            default = "word" if n_word >= n_num else "number"
+            return strong.pop() if len(strong) == 1 else default
+        if self.digit_strategy == "conservative":
+            return "word" if strong == {"word"} else "number"
+        # hybrid
+        n_ctx = max(len(entry["ctx"]), 1)
+        odds = (n_word + 1) / (n_num + 1)
+        for c in ctxs:
+            cw, cn = c if c else (0, 0)
+            odds *= ((cw + 1) / (n_word + n_ctx)) / ((cn + 1) / (n_num + n_ctx))
+        return "word" if odds > 1 else "number"
+
+    def reading_at(self, words: Sequence[str], k: int, token: str) -> "str | None":
+        """
+        "word" / "number" for the token at position k of a line (words = the
+        line's dictionary keys), or None if it isn't a digit-word candidate.
+        Shared by prediction and the experiment's counts. Before the strategy,
+        two protections read a number: another number within two words
+        (lists, math: "216 = 3 fe 72"), or a next word that usually follows
+        numbers (units, currencies, counted nouns: "72 kg", "72 geneh").
+        """
+        d = digit_word_candidate(token, self.case_sensitive)
+        if d is None or d not in self.digit_words:
+            return None
+        if any(_NUMBER.match(words[j]) for j in range(max(0, k - 2), min(len(words), k + 3)) if j != k):
+            return "number"
+        prev, nxt = _neighbours(words, k)
+        if self._context_key(nxt) in self.number_followers:
+            return "number"
+        return self.digit_reading(d, prev, nxt)
+
+    def _digit_word(self, words: Sequence[str], k: int, token: str, out: str) -> str:
+        """Read a digit-only token as its learned Arabizi word when reading_at says so."""
+        if self.reading_at(words, k, token) != "word":
+            return out
+        d = digit_word_candidate(token, self.case_sensitive)
+        lead, _, trail = split_token(token)
+        word = self.digit_words[d]["word"]
+        return map_punct(lead) + word + self._trail(word, trail)
+
     @staticmethod
     def _attach(prefix: str, out: str) -> str:
         """Put an Arabic prefix on a translated word, after any opening punctuation."""
@@ -562,7 +763,8 @@ class NgramBaseline:
             for line in clean_franco(row).split("\n"):
                 words = []
                 tokens = line.split(" ") if line else []
-                keys = self._line_keys(tokens) if (self.context_rules and self.use_context) else None
+                need_keys = (self.context_rules and self.use_context) or (self.digit_words and self.use_digit_words)
+                keys = self._line_keys(tokens) if need_keys else None
                 prefix = ""
                 for k, token in enumerate(tokens):
                     if (token.lower() in self.attach_words and k + 1 < len(tokens)
@@ -574,6 +776,8 @@ class NgramBaseline:
                     out = self.translate_token(token, cache)
                     if self.context_rules and self.use_context:
                         out = self._in_context(keys, k, token, out)
+                    if self.digit_words and self.use_digit_words:
+                        out = self._digit_word(keys, k, token, out)
                     if prefix:
                         out = self._attach(prefix, out)
                         prefix = ""
@@ -612,7 +816,8 @@ class NgramBaseline:
         folder = Path(folder)
         folder.mkdir(parents=True, exist_ok=True)
         weights = {"dictionary": self.dictionary, "char_ngrams": self.mapper.to_dict(),
-                   "attach_words": self.attach_words, "context_rules": self.context_rules}
+                   "attach_words": self.attach_words, "context_rules": self.context_rules,
+                   "digit_words": self.digit_words, "number_followers": sorted(self.number_followers)}
         (folder / "weights.json").write_text(json.dumps(weights, ensure_ascii=False), encoding="utf-8")
         (folder / "config.yaml").write_text(
             yaml.safe_dump(self.config, allow_unicode=True, sort_keys=False), encoding="utf-8")
@@ -626,5 +831,7 @@ class NgramBaseline:
         model.dictionary = weights["dictionary"]
         model.attach_words = weights.get("attach_words", [])
         model.context_rules = weights.get("context_rules", {})
+        model.digit_words = weights.get("digit_words", {})
+        model.number_followers = set(weights.get("number_followers", []))
         model.mapper = CharNgramMapper.from_dict(weights["char_ngrams"])
         return model
