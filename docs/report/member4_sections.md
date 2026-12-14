@@ -36,9 +36,10 @@ same scores (checked by a test) at a fraction of the cost.
 matched-structure view. *(Scored from the raw Franco before the §8.1 fix, the same checkpoint gave
 11.42% / 21.93%.)* During training, `dev_small` CER fell from 17.9% (5,000 steps) to 12.3% (30,000), 11.5% (50,000) and
 11.1% (100,000); the last 50,000 steps gained only 0.4 points, so the model had levelled off.
-**[TBD: comparison with M2 and M3 once they are re-scored on the paired input.]** If M4 stays behind M3,
-likely reasons are that Transformers usually need more data or steps than LSTMs at the same one-epoch budget,
-and that M4 uses only F3 while M3 also gets F4 word features.
+On the same paired dev, M4 (10.59%) beats M1 E7 (10.80%) and is behind M2 with prefix beam 4 (10.10%); its WER
+(21.06%) is close to both. M3 was only scored on the raw Franco (10.55%), so it is not directly comparable.
+Likely reasons M4 does not lead: Transformers usually need more data or steps than LSTMs at the same one-epoch
+budget, and M4's curve had levelled off (no second epoch was run). M4 still helps the final ensemble.
 
 ---
 
@@ -58,8 +59,17 @@ The same code is used for evaluation, test day and the demo (`src/inference/pred
 columns `ID, Egyptian`; same rows and IDs in the same order as `test.csv`; no empty predictions; same number
 of lines per row as the cleaned Franco; no 0–9 digits; readable Arabic. It prints PASS/FAIL for each.
 
-**Timing (3-hour rule).** Full dev (2,901 rows, about 5.7 million characters) on a T4: M4 beam 80.6 min,
-M3 beam 27.9 min, M3 greedy 2.1 min, M1 2.5 s. All fit the limit for a test set of about the same size.
+**Timing (3-hour rule).** Full dev (2,901 rows, about 5.7 million characters) on a T4: M4 beam 5 80.6 min,
+M4 beam 3 49.8 min, M4 greedy 15.2 min, M3 beam 27.9 min, M3 greedy 2.1 min, M1 seconds. All fit the limit for
+a test set of about the same size.
+
+**Decoder choice for M4** (same weights, paired full dev): beam 5 10.59%, beam 3 10.62%, greedy 10.72% CER.
+Beam 5 is kept; greedy is the fast fallback. Errors within 5 characters of a chunk join are *rarer* (9.3%) than
+elsewhere (11.4%), so splitting long lines into 256-character chunks costs no accuracy.
+
+**Line layout.** A line of only emoji is emptied by cleaning and would come back blank, which breaks the
+test-day layout check. `keep_line_layout()` puts the original text back on such a line (found while reviewing
+the test-day pipeline, PR #37).
 
 ---
 
@@ -91,7 +101,7 @@ runs it on every model's dev predictions.
 5. **Spelling variants matter little**: normalizing ى/ي, أ/إ/آ/ا and diacritics only lowers CER from 10.6% to
    10.2% (diagnostic only).
 
-**[TBD: the same tables for M1–M3 from notebook 05, once their `*_predictions.parquet` files are shared.]**
+**[TBD: the same analysis on the final ensemble's predictions (`beam_guarded_predictions.parquet` from Member 1), with `notebooks/05_error_analysis.ipynb` and `scripts/m4_short_rows.py`.]**
 
 **F6 (word embeddings).** Word2Vec and FastText trained from scratch on 500,000 training chunks (167,131
 words) show why character models win: one word has many spellings (`7aga`/`haga`, `3ayz`/`3ayez`,
@@ -102,21 +112,24 @@ words) show why character models win: one word has many spellings (`7aga`/`haga`
 
 ## Final selection
 
-All on the paired full dev (`Franco_clean`, `INTERFACES.md` §8.1):
+All on the paired full dev (`Franco_clean`, `INTERFACES.md` §8.1, global CER):
 
-| Model | CER | WER | Test-like CER | Matched CER | Dev decoding time |
-|---|---:|---:|---:|---:|---:|
-| M1 dictionary + n-gram (F1), E7 | 10.80% | 21.04% | 8.28% | 5.36% | seconds |
-| M2 BiLSTM-CTC (F3) | [TBD re-score] | | | | |
-| M3 Seq2Seq + attention (F3+F4), beam 5 | [TBD re-score] | | | | 27.9 min |
-| M4 Transformer (F3), beam 5 | 10.59% | 21.06% | 8.09% | 5.21% | 80.6 min |
+| Candidate | CER | WER | Test-like CER | Matched CER |
+|---|---:|---:|---:|---:|
+| M1 dictionary + n-gram (F1), E7 | 10.80% | 21.04% | 8.28% | 5.36% |
+| M2 BiLSTM-CTC (F3), prefix beam 4 | 10.10% | 21.23% | 7.61% | 4.77% |
+| M4 Transformer (F3), beam 5 | 10.59% | 21.06% | 8.09% | 5.21% |
+| **Ensemble M1 + M2 + M4, guarded vote** | **9.88%** | **20.00%** | **7.39%** | **4.55%** |
 
-**[TBD: choice of the test-day model (or ensemble, Member 1) once M2 and M3 are re-scored on the paired
-input.]** The old raw-input scores cannot be compared with these. Rule for the choice: lowest full-dev CER,
-checked against the matched-structure view, and a decoding time inside the 3-hour limit; if beam search would
-break it, the same model's greedy decoding is the fallback (`python scripts/predict.py --checkpoint <run> --greedy`).
+**Choice: the guarded M1 + M2 + M4 ensemble** (Member 1, `docs/ensemble_regressions.md`). The three models
+are aligned character by character and vote; if the vote changes M2's output by more than 3%, M2's own output
+is kept. It is the lowest on every view and makes different models' errors cancel out: M4 alone is 10.59%, but
+adding it to M2 + M1 saves another 0.10 points. M3 was not part of the paired comparison and is not used.
+The test-day pipeline (`scripts/predict.py --ensemble`, PR #37) runs the three models one after another with a
+resumable cache. **Backup:** M1 alone (seconds to run) is submitted early so the team always has a valid entry;
+if time runs short, M2 greedy (or `--greedy` for both neural models) is the faster variant.
 
-**[TBD: test-set size, decoding time and the final submission file name on test day.]**
+**[TBD: test-set size, total ensemble decoding time and the final submission file on test day.]**
 
 ---
 
@@ -131,4 +144,7 @@ python demo/app.py --checkpoint checkpoints/<run>            # add --greedy for 
 The user types Arabizi (one sentence or a paragraph with line breaks) and gets Arabic script, plus the model
 name and the time taken. It uses the same `Predictor` as test day, so the demo shows exactly what the
 submitted model does. Example inputs are built in (`ana 3ayza aroo7 el gam3a`, `enta 3amel eh?`, …).
-**[TBD: screenshot of the demo with the final model.]**
+![Demo with M4](../figures/demo_m4.png)
+
+*The demo with M4 (greedy) on a laptop CPU: `ana 3ayza aroo7 el gam3a` → أنا عايزة أروح الجامعة in 0.13 s.*
+*The demo runs a single model; the final ensemble needs three models loaded, so M4 is used for the live demo.*

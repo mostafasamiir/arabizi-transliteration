@@ -48,6 +48,25 @@ The test set is about the size of dev, so M4 with beam search fits the 3-hour li
 The decoder caches each layer's inputs and computes only the newest position (`tests/test_models.py`
 checks that it gives the same scores as the full decoder).
 
+### Other decoder settings on the same weights (Member 1's plan M4.2)
+
+`scripts/m4_decoding.py` decodes the full paired dev with a chosen decoder (same steps as `Predictor`; checked
+to give identical output). Kaggle T4, batch 64, 46,896 chunks, code at commit `9492610`.
+
+| Decoder | CER | WER | Test-like | Matched | Untouched | Decode time | Peak GPU |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Greedy | 10.72% | 21.30% | 8.22% | 5.35% | 9.07% | **15.2 min** | 0.27 GB |
+| Beam 3, length penalty 0.6 | 10.62% | 21.14% | 8.12% | 5.25% | 8.96% | 49.8 min | 0.77 GB |
+| **Beam 5, length penalty 0.6** (kept) | **10.59%** | **21.06%** | **8.09%** | **5.21%** | **8.94%** | 80.6 min* | — |
+
+\* whole `evaluate.py` run including loading. Beam 5 stays best on every view; beam 3 is 0.03 points behind,
+greedy 0.13 points behind (7,496 more character edits) but 5× faster: the fallback if test-day time runs short.
+
+**Chunk joins.** 2,603 rows have at least one line split across chunks (15,684 joins); no join falls inside a
+word, and only 3 of 46,896 chunk outputs were empty. With beam 3 the error rate within 5 characters of a join is
+**9.3%**, against **11.4%** everywhere else (greedy: 9.3% vs 11.5%). Errors are *not* concentrated at joins,
+so the shared chunker and `join_row` need no change for M4.
+
 ## 3. Error analysis of M4 (paired full dev)
 
 From `src/evaluation/error_analysis.py` on `m4_f3_2026-12-14_paired_predictions.parquet`.
@@ -144,3 +163,49 @@ dimensions) trained only on the Franco side of 500,000 training chunks. **167,13
   gives a vector even to spellings it never saw.
 - Both show how many ways Arabizi writes one word (`7aga`/`haga`, `3ayz`/`3ayez`, `ana`/`Ana`). These
   similarity examples alone do not show a transliteration gain; F6 was not used as a model input.
+
+## 5. Freeze checks (submission path and demo)
+
+`scripts/predict.py` run end to end on a small test-style CSV (BOM, quoted multi-line fields): 5 dev rows
+plus the TA/FAQ probe cases from Member 1's plan, with the saved checkpoint on a laptop CPU (greedy) and in
+the cloud. **All submission checks pass** (columns, row count, ID order, no empty rows, line counts, no 0–9
+digits, readable Arabic: READY TO SUBMIT).
+
+| Probe input | M4 output | Result |
+|---|---|---|
+| `ana 3ayz 7aga mn el 2alb` | أنا عايز حاجة من القلب | Arabizi digits read as letters |
+| `lyh 72 fiha` / `72 sa3a`, then the reverse order | ليه ٧٢ فيها / ٧٢ ساعة | same output in both orders (no caching across lines) |
+| `3ndk 72 kg w 216 = 3 fe 72, -72` | عندك ٧٢ كجم و٢١٦ = ٣ في ٧٢، -٧٢ | values, sign and order kept |
+| `1,250,000` · `50%` · `3.75` · `? ;` | ١،٢٥٠،٠٠٠ · ٥٠٪ · ٣.٧٥ · ؟ ؛ | FAQ formatting |
+| blank lines at the start, middle and end | kept | layout kept |
+| one sentence repeated 8 times (crosses 256 characters) | joined correctly, but 2 extra repeats | the model loops on very repetitive input |
+
+The last probe was checked chunk by chunk: the join itself is correct (chunk 2 starts cleanly); the first
+chunk's output ends with a doubled word (`نفهم نفهم`) and the second adds a few words. This is a known
+Transformer weakness on unnaturally repetitive input, not a reconstruction error. One small slip was also
+seen: `تمامام` for `tamam` at the very end of a line.
+
+**Demo:** `python demo/app.py --checkpoint checkpoints/m4_f3_2026-12-12_full --greedy` runs on a laptop
+(screenshot: `docs/figures/demo_m4.png`; `ana 3ayza aroo7 el gam3a` → أنا عايزة أروح الجامعة in 0.13 s).
+
+**Demo inputs** (M4, beam 5, laptop CPU, each under 1 s):
+
+| Case | Input | Output |
+|---|---|---|
+| Short | `enta 3amel eh?` | انت عامل ايه؟ |
+| Paragraph | `el naharda kan yom gameel. ro7t el shoghl badry w 5alast kol el 7agat …` | النهاردة كان يوم جميل. رحت الشغل بدري وخلصت كل الحاجات … |
+| Multiline with a blank line | `ahlan ya Mohamed` / ` ` / `ezayak? 3amel eh?` / `ana gay bokra` | أهلاً يا محمد / ` ` / إزيك؟ عامل إيه؟ / أنا جاي بكرة |
+| Numbers | `e7na 25 wa7ed fel fasl w el emte7an 3la 100 daraga` | إحنا ٢٥ واحد في الفصل والامتحان على ١٠٠ درجة |
+| Date and time | `el emte7an yom 15/12/2026 el sa3a 9:30 el sob7` | الامتحان يوم ١٥/١٢/٢٠٢٦ الساعة ٩:٣٠ الصبح |
+| Date in words | `et2abelna fe 3 yanayer sanat 2020` | اتقابلنا في ٣ يناير سنة ٢٠٢٠ |
+| Punctuation | `enta gay? la2! ana mesh fady; ba3deen "tamam" (inshallah)` | إنت جاي؟ لأ! أنا مش فاضي؛ بعدين "تمام" (إنشاله) |
+| Percent and decimal | `el as3ar zadet 12.5% el sana di` | الأسعار زادت ١٢.٥٪ السنة دي |
+| Emoji-only line | `ana mabsoot gedan` / `😀😀` / `shokran` | أنا مبسوط جداً / 😀😀 / شكراً (with `keep_line_layout`, PR #37 review) |
+
+Only slip: `inshallah` → إنشاله (usual spelling إن شاء الله).
+
+**Emoji-only lines (found in the PR #37 review).** Cleaning removes emoji, so a line of only emoji reaches
+the model empty and comes back blank; the test-day check compares line layout with the raw row and then
+refuses to write the submission. `keep_line_layout()` in `src/inference/predictor.py` puts the original
+text back on such a line (proposed as a fix on PR #37).
+
