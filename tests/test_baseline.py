@@ -461,3 +461,42 @@ def test_number_followers_pool_spelling_variants():
     m.fit_digit_words(rows)
     assert m.dictionary["kg"] == m.dictionary["kilo"] == "كجم"
     assert "كجم" in m.number_followers
+
+
+def test_refit_char_ngrams_changes_only_f1():
+    import pytest
+    m = _model()
+    dictionary_before = dict(m.dictionary)
+    assert m.f1_candidates                                   # kept from fit()
+    size4 = len(m.mapper.table)
+    size2 = m.refit_char_ngrams(max_n=2, train_pairs=1000)
+    assert size2 <= size4 and m.mapper.max_n == 2
+    assert m.config["char_ngrams"]["max_n"] == 2 and m.dictionary == dictionary_before
+    m.refit_char_ngrams(decoding="greedy")
+    assert m.decoding == "greedy"
+    with pytest.raises(ValueError):
+        NgramBaseline({}).refit_char_ngrams(max_n=3)       # no fit() in this session
+
+
+def test_f1_parts_follows_prediction_routing():
+    m = _model()
+    m.hyphens = "auto"
+    m.dictionary.update({"el-nas": "الناس", "ana": "أنا", "w": "و", "enta": "انت", "el": "ال"})
+    assert m.f1_parts("el-nas") == 0                  # whole word known
+    assert m.f1_parts("ana-w-enta") == 0              # split, every part known
+    assert m.f1_parts("el-nas-el-7elwa") == 1         # split, only "7elwa" unknown
+    assert m.f1_parts("2024") == 0 and m.f1_parts("مصر") == 0 and m.f1_parts("...") == 0
+    assert m.f1_parts("zzqx") == 1
+
+
+def test_f1_line_counts_skip_standalone_prefixes_like_prediction():
+    m = _model()
+    m.hyphens = "auto"
+    m.attach_words = ["el"]
+    m.dictionary.update({"ana": "أنا", "w": "و", "enta": "انت", "nas": "ناس"})
+    m.dictionary.pop("el", None)                       # "el" alone would go to F1 ...
+    assert m.f1_line_counts("el ana") == (0, 0)        # ... but it attaches to "ana"
+    assert m.f1_line_counts("ana el") == (1, 1)        # at the end of a line it doesn't
+    assert m.f1_line_counts("ana-w-enta") == (0, 0)
+    assert m.f1_line_counts("zzqx-qqzx ana") == (1, 2) # one token, two F1 parts
+    assert m.attaches_as_prefix(["el", "ana"], 0) and not m.attaches_as_prefix(["el", "..."], 0)

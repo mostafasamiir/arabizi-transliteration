@@ -84,19 +84,20 @@ Every run of `score_test_like.py` checks the current dev data against it and
 **stops** if anything differs, so nobody compares models on another data
 version by accident. Only after an agreed data change: `--write-manifest`.
 
-## M1 results (paired input, numbers kept before the dictionary, final tanween kept, hyphens `auto`, prefix alignment, context rules, digit words)
+## M1 results (paired input, numbers kept before the dictionary, final tanween kept, hyphens `auto`, prefix alignment, context rules, digit words, F1 n ≤ 6 / 240k)
 
 | Run | Full dev CER / WER | Test-like (2,227) | **Matched structure (1,713)** | Untouched by P7 (1,952) |
 | :-- | --: | --: | --: | --: |
-| `m1_f1_2026-12-13_official` (lowercased, full pool) | **0.1103 / 0.2135** | 0.0851 | **0.0557** | 0.0933 |
-| `m1_f1_2026-12-13_full_cased` | 0.1108 / 0.2151 | 0.0855 | 0.0561 | 0.0938 |
-| `m1_f1_2026-12-13_tune_lower` | 0.1346 / 0.2821 | 0.1091 | 0.0796 | 0.1165 |
-| `m1_f1_2026-12-13_tune_cased` | 0.1360 / 0.2859 | 0.1105 | 0.0808 | 0.1180 |
+| `m1_f1_2026-12-14_official` (lowercased, full pool) | **0.1080 / 0.2104** | 0.0828 | **0.0536** | 0.0912 |
+| `m1_f1_2026-12-14_full_cased` | 0.1083 / 0.2116 | 0.0831 | 0.0538 | 0.0915 |
+| `m1_f1_2026-12-14_tune_lower` | 0.1289 / 0.2726 | 0.1034 | 0.0740 | 0.1111 |
+| `m1_f1_2026-12-14_tune_cased` | 0.1301 / 0.2755 | 0.1045 | 0.0750 | 0.1123 |
 
 Hyphen handling (`auto`, chosen on held-out training rows; `docs/m1_hyphens.md`)
 then lowered M1 from 0.1216 / 0.2419 to 0.1193 / 0.2394, and the prefix
 alignment of the dictionary (`docs/m1_alignment.md`) to 0.1120 / 0.2199, and
-context rules for ambiguous words (`docs/m1_context.md`) to **0.1103 / 0.2135**.
+context rules for ambiguous words (`docs/m1_context.md`) to 0.1103 / 0.2135, and a
+tuned character n-gram fallback (`docs/m1_char_ngrams.md`) to **0.1080 / 0.2104**.
 
 Keeping the word-final tanween (`جداً`, `أولاً`, `طبعاً`; the token splitter
 used to strip it as punctuation; Arabic and Franco tokens now have separate

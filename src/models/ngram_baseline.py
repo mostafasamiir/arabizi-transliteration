@@ -408,12 +408,11 @@ class NgramBaseline:
         if self.alignment not in ALIGNMENTS:
             raise ValueError(f"dictionary.alignment must be one of {ALIGNMENTS}, got {self.alignment!r}")
         ng = config.get("char_ngrams", {})
-        self.mapper = CharNgramMapper(
-            max_n=ng.get("max_n", 4),
-            iterations=ng.get("iterations", 3),
-            min_count=ng.get("min_count", 3),
-        )
+        self.mapper = self._new_mapper(ng)
         self.decoding = ng.get("decoding", "viterbi")
+        # F1 training candidates from the last fit() (kept in memory only), so
+        # refit_char_ngrams() can try other F1 settings without re-counting.
+        self.f1_candidates: List[Tuple[str, str, int]] = []
         self.attach = set(config.get("output", {}).get("attach_prefixes", []))
         # How a hyphenated Franco word is read: keep = one word (as learned);
         # split = each part is a word ("el-nas" -> "el" + "nas", then the
@@ -424,6 +423,34 @@ class NgramBaseline:
             raise ValueError(f"output.hyphens must be one of {HYPHEN_MODES}, got {self.hyphens!r}")
 
     # ------------------------------------------------------------------ fit
+
+    @staticmethod
+    def _new_mapper(ng: dict) -> CharNgramMapper:
+        """An F1 mapper from the char_ngrams config section."""
+        return CharNgramMapper(
+            max_n=ng.get("max_n", 4),
+            max_franco_seg=ng.get("max_franco_seg", 2),
+            max_arabic_seg=ng.get("max_arabic_seg", 2),
+            iterations=ng.get("iterations", 3),
+            min_count=ng.get("min_count", 3),
+            insertion_penalty=ng.get("insertion_penalty", -12.0),
+        )
+
+    def refit_char_ngrams(self, **settings) -> int:
+        """
+        Rebuild only F1 with other char_ngrams settings (max_n, train_pairs,
+        decoding, ...), from the candidate pairs of the last fit(). The
+        dictionary, context and digit words are unchanged. Returns the size of
+        the new n-gram table.
+        """
+        if not self.f1_candidates:
+            raise ValueError("refit_char_ngrams() needs a fit() in this session (candidates aren't saved)")
+        ng = {**self.config.get("char_ngrams", {}), **settings}
+        self.config = {**self.config, "char_ngrams": ng}
+        self.mapper = self._new_mapper(ng)
+        self.decoding = ng.get("decoding", "viterbi")
+        self.mapper.fit(self.f1_candidates[:ng.get("train_pairs", 60000)])
+        return len(self.mapper.table)
 
     def fit(self, chunks: Iterable[Tuple[str, str]],
             context_chunks: "Iterable[Tuple[str, str]] | None" = None) -> dict:
@@ -473,6 +500,7 @@ class NgramBaseline:
             self.context_rules = self._learn_context(by_franco, context_chunks)
 
         ngram_pairs.sort(key=lambda x: -x[2])
+        self.f1_candidates = ngram_pairs
         n_pairs = self.config.get("char_ngrams", {}).get("train_pairs", 60000)
         self.mapper.fit(ngram_pairs[:n_pairs])
         return {
@@ -503,6 +531,48 @@ class NgramBaseline:
         if choice is None:
             return out
         return map_punct(lead) + choice + self._trail(choice, trail)
+
+    def attaches_as_prefix(self, tokens: Sequence[str], k: int) -> bool:
+        """
+        Is tokens[k] a standalone prefix word that prediction joins to the next
+        word (el nas -> AlnAs)? A learned attach word with a following word
+        that has a letter or digit. Shared by predict() and the F1 count.
+        """
+        return (tokens[k].lower() in self.attach_words and k + 1 < len(tokens)
+                and re.search("[A-Za-z0-9]", tokens[k + 1]) is not None)
+
+    def f1_parts(self, token: str) -> int:
+        """
+        How many parts of ONE Franco token go to F1, with the same routing as
+        translate_token / translate_word: hyphen split first, then Arabic
+        script, numbers, the dictionary and letterless tokens are handled
+        without F1; whatever is left is transliterated by F1. Doesn't know
+        about the line: use f1_line_counts for that.
+        """
+        n = 0
+        for part in self.hyphen_parts(token):
+            core = split_token(part)[1]
+            key = core if self.case_sensitive else core.lower()
+            if (core and not _ARABIC_LETTER.search(core) and not _NUMBER.match(core)
+                    and key not in self.dictionary and any(ch.isalpha() for ch in core)):
+                n += 1
+        return n
+
+    def f1_line_counts(self, line: str) -> "Tuple[int, int]":
+        """
+        (tokens that need F1, F1 parts) for one line, exactly as predict()
+        routes it: standalone prefix words that attach to the next word never
+        reach F1 (el ana), one at the end of a line does.
+        """
+        tokens = line.split(" ") if line else []
+        need = parts = 0
+        for k, token in enumerate(tokens):
+            if self.attaches_as_prefix(tokens, k):
+                continue
+            n = self.f1_parts(token)
+            need += n > 0
+            parts += n
+        return need, parts
 
     def translate_word(self, token: str) -> str:
         """One whitespace-separated Franco token → Arabic."""
@@ -767,8 +837,7 @@ class NgramBaseline:
                 keys = self._line_keys(tokens) if need_keys else None
                 prefix = ""
                 for k, token in enumerate(tokens):
-                    if (token.lower() in self.attach_words and k + 1 < len(tokens)
-                            and re.search("[A-Za-z0-9]", tokens[k + 1])):
+                    if self.attaches_as_prefix(tokens, k):
                         # attached to the next word; l + al- contracts to ll- also
                         # when both are standalone words (l el nas -> llnAs)
                         prefix = join_prefix(prefix, PREFIX_WORDS[token.lower()])
