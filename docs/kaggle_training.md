@@ -7,6 +7,11 @@ config and run name change.
 Dataset: `ali0sama/arabizi-team-data` (private; ask Member 3 to add you as a collaborator). It mounts at
 `/kaggle/input/datasets/ali0sama/arabizi-team-data`. Below that path is called `DATA`.
 
+Decoder flags (`--decode`, `--beam-size`, `--length-penalty`, `--beam-stop`) on `scripts/evaluate.py` change
+decoding for one evaluation without touching the checkpoint, and the results JSON records what ran.
+The M3 CER-plan notebooks (re-scoring on `Franco_clean`, decoding study, word-ID dropout) are in
+[`kaggle_m3_cer_plan.md`](kaggle_m3_cer_plan.md).
+
 ---
 
 ## 0. Once: vocabulary files

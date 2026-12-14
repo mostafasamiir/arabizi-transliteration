@@ -37,7 +37,30 @@ if str(ROOT) not in sys.path:
 REQUIRED = ("run_name", "owner", "model", "features", "train_data", "train_steps", "dev_cer", "dev_wer",
             "dev_exact_match", "train_time_min", "checkpoint_path", "config_path", "notes")
 COLUMNS = ("rank", "run_name", "model", "features", "train_data", "train_steps", "train_time_min",
-           "dev_cer", "dev_wer", "dev_exact_match", "split", "best_of_model", "owner", "notes")
+           "dev_cer", "dev_wer", "dev_exact_match", "test_like_cer", "matched_cer", "split", "best_of_model",
+           "owner", "notes")
+# Diagnostic views from scripts/score_test_like.py (INTERFACES §8.1), shown next to the official score.
+VIEW_COLUMNS = {"test_like_cer": "test_like", "matched_cer": "matched_structure"}
+
+
+def add_view_scores(rows: list[dict], scores_path: Path | None) -> int:
+    """Copy test-like / matched-structure CER from score_test_like.py's JSON into the rows; return matches.
+
+    Only scores of files predicted from Franco_clean are used; runs without
+    a score keep an empty cell (never ranked on these columns).
+    """
+    if scores_path is None or not Path(scores_path).is_file():
+        return 0
+    data = json.loads(Path(scores_path).read_text(encoding="utf-8"))
+    by_run = {r["run_name"]: r for r in data.get("runs", []) if str(r.get("input", "")).startswith("paired")}
+    found = 0
+    for row in rows:
+        scores = by_run.get(row["run_name"])
+        if scores and row.get("split", "dev") == "dev":
+            for column, view in VIEW_COLUMNS.items():
+                row[column] = scores[view]["cer"]
+            found += 1
+    return found
 
 # Dev input protocol (INTERFACES §8.1). Results files without "dev_input" were
 # predicted from the raw Franco column (before 2026-12-13) and are not ranked
@@ -150,8 +173,8 @@ def load_curves(table: list[dict], checkpoints_root: Path) -> dict[str, list[tup
 # ---------------------------------------------------------------------------
 
 def _fmt(value, key: str) -> str:
-    if key in {"dev_cer", "dev_wer", "dev_exact_match"}:
-        return f"{float(value):.4f}"
+    if key in {"dev_cer", "dev_wer", "dev_exact_match", "test_like_cer", "matched_cer"}:
+        return "" if value in ("", None) else f"{float(value):.4f}"
     if key == "train_time_min":
         return f"{float(value):.0f}"
     if key == "best_of_model":
@@ -167,14 +190,15 @@ def write_tables(table: list[dict], out_dir: Path) -> None:
         for row in table:
             writer.writerow({k: row.get(k, "") for k in COLUMNS})
     md_cols = ("rank", "run_name", "model", "features", "train_data", "train_steps", "train_time_min",
-               "dev_cer", "dev_wer", "dev_exact_match", "split")
+               "dev_cer", "dev_wer", "dev_exact_match", "test_like_cer", "matched_cer", "split")
     lines = ["| " + " | ".join(md_cols) + " |", "|" + "|".join(" :--- " for _ in md_cols) + "|"]
     lines += ["| " + " | ".join(_fmt(r.get(k, ""), k) for k in md_cols) + " |" for r in table]
     (out_dir / "comparison.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    best_cols = ("model", "run_name", "features", "train_data", "dev_cer", "dev_wer", "dev_exact_match")
+    best_cols = ("model", "run_name", "features", "train_data", "dev_cer", "dev_wer", "dev_exact_match",
+                 "test_like_cer", "matched_cer")
     best = sorted((r for r in table if r["best_of_model"]), key=lambda r: r["model"])
     lines = ["| " + " | ".join(best_cols) + " |", "|" + "|".join(" :--- " for _ in best_cols) + "|"]
-    lines += ["| " + " | ".join(_fmt(r[k], k) for k in best_cols) + " |" for r in best]
+    lines += ["| " + " | ".join(_fmt(r.get(k, ""), k) for k in best_cols) + " |" for r in best]
     (out_dir / "best_per_model.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -336,6 +360,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--checkpoints-root", type=Path, default=ROOT / "checkpoints",
                    help="where run folders (with run_info.json) are looked up")
     p.add_argument("--include-dev-small", action="store_true", help="also list dev_small diagnostic results")
+    p.add_argument("--test-like-scores", type=Path, default=ROOT / "experiments" / "test_like_scores.json",
+                   help="scripts/score_test_like.py --out JSON; adds test-like and matched-structure CER columns")
     p.add_argument("--no-plots", action="store_true")
     p.add_argument("--attention-checkpoint", type=Path,
                    help="an M3 checkpoint folder: also draw attention heatmaps for dev_small chunks")
@@ -360,6 +386,9 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError("no results files use the current dev input (Franco_clean); "
                          "re-run scripts/evaluate.py before comparing")
     table = comparison_table(current)
+    matched = add_view_scores(table, args.test_like_scores)
+    print(f"test-like / matched-structure scores found for {matched} of {len(table)} runs"
+          + ("" if matched else f" (run scripts/score_test_like.py --out {args.test_like_scores})"))
     out_dir = args.out_dir or (args.results_dir / "comparison")
     write_tables(table, out_dir)
     written = ["comparison.csv", "comparison.md", "best_per_model.md"]
