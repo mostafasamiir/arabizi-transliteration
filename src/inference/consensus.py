@@ -44,11 +44,36 @@ def vote(base, left, right, *, substitutions_only=False):
     return "".join(parts) if isinstance(base, str) else [w for piece in parts for w in piece]
 
 
-def combine(source, candidates, strategy="vote", strict=False):
-    """Combine exactly three model families. Never shift lines to force a match.
+def _recover_layout(source, candidates, row_id):
+    """Only move blank lines when every source content line has a counterpart."""
+    layout = source.split("\n")
+    expected = sum(bool(line.strip()) for line in layout)
+    if not expected:
+        return source
+    counts = []
+    for candidate in candidates:
+        content = [line for line in candidate.split("\n") if line.strip()]
+        counts.append(len(content))
+        if len(content) == expected:
+            ordered = iter(content)
+            return "\n".join(next(ordered) if line.strip() else line for line in layout)
 
-    If no model keeps the source line layout, return the first candidate (M2)
-    with a warning, so one row cannot stop a submission; strict=True raises.
+    # Do not invent, split or drop translated content to make the counts match.
+    first = next((i for i, n in enumerate(counts) if n), None)
+    action = "all predictions empty" if first is None else f"using candidate {first + 1}"
+    warnings.warn(
+        f"Unresolved layout for row {row_id}: expected {expected} content lines, "
+        f"received {counts}, {action}. Inspect before submission.",
+        stacklevel=3,
+    )
+    return "" if first is None else candidates[first]
+
+
+def combine(source, candidates, strategy="vote", strict=False, *, row_id=None):
+    """Combine three model families in priority order.
+
+    Prefer an exact layout over any repair. If none matches, strict mode
+    raises. Otherwise restore blanks when possible and warn on unresolved rows.
     """
     if len(candidates) != 3 or strategy not in ("medoid", "vote", "substitutions", "words"):
         raise ValueError("Expected three candidates and a known voting strategy")
@@ -58,8 +83,7 @@ def combine(source, candidates, strategy="vote", strict=False):
         if not valid:
             if strict:
                 raise ValueError("No model preserved the source line layout")
-            warnings.warn("No model preserved the source line layout; using the first candidate")
-            return candidates[0]
+            return _recover_layout(source, candidates, row_id)
         return valid[0]
     result = []
     for lines in zip(*(x.split("\n") for x in candidates)):
@@ -82,7 +106,7 @@ def prefer_base(source, base, voted, threshold=0.03):
     return Levenshtein.distance(base, voted) / max(1, len(base)) >= threshold
 
 
-def guarded_vote(source, candidates, threshold=0.03):
-    """Order candidates as M2, M4, M1. No target or dev flags are used."""
-    voted = combine(source, candidates)
+def guarded_vote(source, candidates, threshold=0.03, *, row_id=None):
+    """Order candidates as M2, M4, M1. Optional row_id only labels warnings."""
+    voted = combine(source, candidates, row_id=row_id)
     return candidates[0] if prefer_base(source, candidates[0], voted, threshold) else voted

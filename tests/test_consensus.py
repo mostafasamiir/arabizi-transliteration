@@ -19,7 +19,7 @@ def test_only_identical_aligned_edits_win():
     assert vote("ال بيت", "البيت", "البيت!") == "البيت"
 
 
-@pytest.mark.parametrize("strategy", ["medoid", "vote", "substitutions"])
+@pytest.mark.parametrize("strategy", ["medoid", "vote", "substitutions", "words"])
 def test_layout_and_missing_lines(strategy):
     source = "\nlyh 72 fiha\n\n72 sa3a\n"
     good = "\nليه حق فيها\n\n٧٢ ساعة\n"
@@ -27,8 +27,26 @@ def test_layout_and_missing_lines(strategy):
     assert combine(source, ["", good, "خطأ"], strategy) == good
     with pytest.raises(ValueError):
         combine(source, ["", "", ""], strategy, strict=True)
-    with pytest.warns(UserWarning):
-        assert combine(source, ["", "x", "y"], strategy) == ""
+    with pytest.warns(UserWarning, match="Unresolved layout for row 42"):
+        assert combine(source, ["", "x", "y"], strategy, row_id=42) == "x"
+
+
+def test_recover_missing_and_misplaced_blanks_without_reordering():
+    assert guarded_vote("a\n\nb", ["", "aa\nbb", "xx\nyy"]) == "aa\n\nbb"
+    source = "\na\n \n\nb\n"
+    assert guarded_vote(source, ["short", "aa\nbb\n\n", ""]) == "\naa\n \n\nbb\n"
+    # An exact later model outranks a repairable earlier one.
+    assert guarded_vote("a\n\nb", ["aa\nbb", "", "x\n\ny"]) == "x\n\ny"
+    with pytest.raises(ValueError):
+        combine("a\n\nb", ["", "aa\nbb", "xx\nyy"], strict=True)
+
+
+def test_unresolved_fallback_keeps_content_and_reports_row():
+    with pytest.warns(UserWarning, match="row 17.*using candidate 2"):
+        assert guarded_vote("a\nb", [" \n", "x\ny\nz", "q"], row_id=17) == "x\ny\nz"
+    with pytest.warns(UserWarning, match="row 18.*all predictions empty"):
+        assert guarded_vote("a", ["", " ", "\n"], row_id=18) == ""
+    assert guarded_vote("\n", ["x", "y", "z"]) == "\n"
 
 
 def test_no_vote_across_lines():

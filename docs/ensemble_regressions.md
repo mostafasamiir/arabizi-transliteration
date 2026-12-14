@@ -27,6 +27,8 @@ Some references use a more formal paraphrase than the Egyptian source. The score
 2. Divide Levenshtein distance between the full M2 string and the voted string by max(1, M2 string length). This uses raw predictions, including their spaces and newlines.
 3. At or above 0.03 use M2 if its nonempty-line mask matches the source. Otherwise retain the original layout-safe vote. No labels, IDs, thresholds on reference length or diagnostic masks enter inference.
 
+Pass the document ID as `row_id` to identify warnings. If any candidate has the exact source layout, it takes priority over repairing another. If all layouts differ, the default fallback restores the source blank lines around the first candidate with the same number of content lines, preserving their order. If none qualifies, it warns with the row ID and counts and returns the first nonempty prediction. An all-empty set for a nonempty source yields a warning and an empty prediction. These unresolved cases need inspection before submission. The experiment runner uses `combine(..., strict=True)` to reject unmatched layouts before repair.
+
 Of 206 Beam documents switched back, 176 improved, 27 worsened and three tied against the original vote. Removing 8,078 errors and giving up 804 corrections saved 7,274 edits. Compared with Beam alone, the new ensemble improved 1,947 documents, worsened 527 and tied 427. No source line-layout violations remained. That check alone does not guarantee exact whitespace inside each line.
 
 | Candidate | CER | WER | Test-like CER | Matched CER | Character errors |

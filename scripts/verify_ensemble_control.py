@@ -51,10 +51,10 @@ def verify():
         inputs.append(table["Predicted"])
 
     predictions = []
-    for source, candidates in zip(dev["Franco_clean"], zip(*inputs)):
-        text = guarded_vote(source, candidates, threshold=spec["threshold"])
+    for row_id, source, candidates in zip(dev["ID"], dev["Franco_clean"], zip(*inputs)):
+        text = guarded_vote(source, candidates, threshold=spec["threshold"], row_id=row_id)
         if line_mask(text) != line_mask(source):
-            raise ValueError("Control lost the source line layout")
+            raise ValueError(f"Control lost the source line layout for row {row_id}")
         predictions.append(text)
     if prediction_digest(dev["ID"], predictions) != spec["prediction_sha256"]:
         raise ValueError("Ensemble predictions differ from the frozen control" + version_note)

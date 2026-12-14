@@ -94,7 +94,8 @@ def main():
             return np.array([Levenshtein.distance(x, y) for x, y in zip(refs, rows)])
         before, after = errors(b), errors(v)
         diff = after - before
-        guarded = [guarded_vote(x, models) for x, models in zip(src, zip(base, m4, m1))]
+        guarded = [guarded_vote(x, models, row_id=i)
+                   for i, x, models in zip(ids, src, zip(base, m4, m1))]
         use_base = eligible >= 0.03
         if guarded != [x if flag else y for flag, x, y in zip(use_base, base, vote)]:
             raise ValueError("Guarded inference disagrees with cached E1 predictions")
