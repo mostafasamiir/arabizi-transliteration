@@ -532,6 +532,22 @@ class NgramBaseline:
             return out
         return map_punct(lead) + choice + self._trail(choice, trail)
 
+    def f1_parts(self, token: str) -> int:
+        """
+        How many parts of a Franco token go to F1 at prediction time, with the
+        same routing as translate_token / translate_word: hyphen split first,
+        then Arabic script, numbers, the dictionary and letterless tokens are
+        handled without F1; whatever is left is transliterated by F1.
+        """
+        n = 0
+        for part in self.hyphen_parts(token):
+            core = split_token(part)[1]
+            key = core if self.case_sensitive else core.lower()
+            if (core and not _ARABIC_LETTER.search(core) and not _NUMBER.match(core)
+                    and key not in self.dictionary and any(ch.isalpha() for ch in core)):
+                n += 1
+        return n
+
     def translate_word(self, token: str) -> str:
         """One whitespace-separated Franco token → Arabic."""
         lead, core, trail = split_token(token)

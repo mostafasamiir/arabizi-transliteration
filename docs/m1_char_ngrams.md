@@ -1,9 +1,12 @@
 # M1: tuning the character n-gram fallback, F1 (Member 1)
 
 **Why.** Words M1's dictionary doesn't know are transliterated letter by
-letter by F1 (character n-grams learned from word pairs). On the held-out
-training rows **12.4% of tokens** (118k of 956k) reach F1, so its settings
-matter. They had never been tuned: longest n-gram 4, the 60,000 most
+letter by F1 (character n-grams learned from word pairs). On dev, **14.1% of
+tokens** reach F1 (150,603 token parts out of 1.06M tokens, counted with the
+same routing as prediction, `NgramBaseline.f1_parts`: hyphen split first,
+then Arabic script, numbers and the dictionary), so its settings matter. (An
+earlier count of 12.4% on the held-out rows skipped the hyphen split and was
+only an approximation.) They had never been tuned: longest n-gram 4, the 60,000 most
 frequent word pairs to learn from, Viterbi decoding.
 
 **What changed.**
@@ -18,7 +21,9 @@ frequent word pairs to learn from, Viterbi decoding.
 
 ## Chosen on held-out training rows (not dev)
 
-`scripts/m1_char_ngram_experiment.py`, with the same protocol as the other M1
+`scripts/m1_char_ngram_experiment.py` (`--round single` writes
+`experiments/m1_char_ngram_holdout.json`, `--round combined` writes
+`..._round2.json`, so neither overwrites the other), with the same protocol as the other M1
 experiments (3,000 matched-structure training rows, seed 42; M1 built once
 with the current setup, then only F1 refit per variant). About 901,000 F1
 candidate pairs are available.

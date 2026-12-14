@@ -476,3 +476,14 @@ def test_refit_char_ngrams_changes_only_f1():
     assert m.decoding == "greedy"
     with pytest.raises(ValueError):
         NgramBaseline({}).refit_char_ngrams(max_n=3)       # no fit() in this session
+
+
+def test_f1_parts_follows_prediction_routing():
+    m = _model()
+    m.hyphens = "auto"
+    m.dictionary.update({"el-nas": "الناس", "ana": "أنا", "w": "و", "enta": "انت", "el": "ال"})
+    assert m.f1_parts("el-nas") == 0                  # whole word known
+    assert m.f1_parts("ana-w-enta") == 0              # split, every part known
+    assert m.f1_parts("el-nas-el-7elwa") == 1         # split, only "7elwa" unknown
+    assert m.f1_parts("2024") == 0 and m.f1_parts("مصر") == 0 and m.f1_parts("...") == 0
+    assert m.f1_parts("zzqx") == 1

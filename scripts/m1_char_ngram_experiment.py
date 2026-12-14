@@ -11,15 +11,15 @@ Dev is only used afterwards, once, to confirm a winner.
 
 Usage (PowerShell, from the project root)
 -----------------------------------------
-    .venv\\Scripts\\python.exe scripts\\m1_char_ngram_experiment.py
-    .venv\\Scripts\\python.exe scripts\\m1_char_ngram_experiment.py --data-dir D:\\SEM7\\NLP\\Project\\data
+    .venv\\Scripts\\python.exe scripts\\m1_char_ngram_experiment.py                    (round 1)
+    .venv\\Scripts\\python.exe scripts\\m1_char_ngram_experiment.py --round combined   (round 2)
+    (add --data-dir D:\\SEM7\\NLP\\Project\\data when running from another folder)
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 import time
 from pathlib import Path
@@ -32,7 +32,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
 
 from m1_hyphen_experiment import chunks_without, pick_holdout  # noqa: E402
 from src.evaluation.metrics import clean_metric_text, corpus_metrics, edit_distance  # noqa: E402
-from src.models.ngram_baseline import NgramBaseline, split_token  # noqa: E402
+from src.models.ngram_baseline import NgramBaseline  # noqa: E402
 from src.preprocessing.cleaner import to_arabic_digits  # noqa: E402
 
 CONTROL = {"max_n": 4, "train_pairs": 60000, "decoding": "viterbi"}
@@ -57,15 +57,8 @@ COMBINATIONS = [
 
 
 def fallback_tokens(model: NgramBaseline, rows) -> int:
-    """Tokens that reach F1: letters, not Arabic, not in the dictionary."""
-    n = 0
-    for row in rows:
-        for tok in row.split():
-            core = split_token(tok)[1]
-            key = core if model.case_sensitive else core.lower()
-            if key and re.search("[A-Za-z]", core) and key not in model.dictionary:
-                n += 1
-    return n
+    """Token parts that reach F1, with exactly the routing prediction uses (model.f1_parts)."""
+    return sum(model.f1_parts(tok) for row in rows for tok in row.split())
 
 
 def main() -> int:
@@ -77,10 +70,14 @@ def main() -> int:
     ap.add_argument("--data-dir", default=None, help="default: data_dir from the base config")
     ap.add_argument("--rows", type=int, default=3000)
     ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--out", default="experiments/m1_char_ngram_holdout.json")
+    ap.add_argument("--out", default=None,
+                    help="default: experiments/m1_char_ngram_holdout.json (single) or ..._round2.json (combined)")
     ap.add_argument("--round", choices=("single", "combined"), default="single",
                     help="single: one change at a time; combined: the second round")
     args = ap.parse_args()
+    if args.out is None:          # each round keeps its own results file
+        args.out = ("experiments/m1_char_ngram_holdout_round2.json" if args.round == "combined"
+                    else "experiments/m1_char_ngram_holdout.json")
 
     base = yaml.safe_load(open(args.base_config, encoding="utf-8"))
     cfg = yaml.safe_load(open(args.config, encoding="utf-8"))
@@ -100,7 +97,7 @@ def main() -> int:
     model.fit(chunks_without(chunks, excluded),
               context_chunks=chunks_without(chunks, excluded) if model.use_context else None)
     print(f"Built in {(time.time() - started) / 60:.1f} min; F1 candidates: {len(model.f1_candidates):,}; "
-          f"held-out tokens reaching F1: {fallback_tokens(model, src):,} "
+          f"held-out token parts reaching F1: {fallback_tokens(model, src):,} "
           f"of {sum(len(r.split()) for r in src):,}")
 
     results, rows = [], {}
