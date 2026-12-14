@@ -26,7 +26,9 @@ def test_layout_and_missing_lines(strategy):
     assert combine(source, [good, good, good], strategy) == good
     assert combine(source, ["", good, "خطأ"], strategy) == good
     with pytest.raises(ValueError):
-        combine(source, ["", "", ""], strategy)
+        combine(source, ["", "", ""], strategy, strict=True)
+    with pytest.warns(UserWarning):
+        assert combine(source, ["", "x", "y"], strategy) == ""
 
 
 def test_no_vote_across_lines():
@@ -45,6 +47,8 @@ def test_guard_boundary_and_layout():
     assert guarded_vote("x", [base, large, large]) == base
     assert guarded_vote("x\ny", [base, "", "a\nb"]) == "a\nb"
     assert guarded_vote("", ["", "", ""]) == ""
+    with pytest.warns(UserWarning):                       # no layout kept: M2, no crash
+        assert guarded_vote("x\ny", [base, "", "a"]) == base
     with pytest.raises(ValueError):
         prefer_base("x", base, small, 0)
 

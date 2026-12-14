@@ -1,5 +1,7 @@
 """Reference-free voting over complete documents, with the strongest model first."""
 
+import warnings
+
 from rapidfuzz.distance import Levenshtein
 
 from src.preprocessing.noise import line_mask
@@ -42,15 +44,22 @@ def vote(base, left, right, *, substitutions_only=False):
     return "".join(parts) if isinstance(base, str) else [w for piece in parts for w in piece]
 
 
-def combine(source, candidates, strategy="vote"):
-    """Combine exactly three model families. Never shift lines to force a match."""
+def combine(source, candidates, strategy="vote", strict=False):
+    """Combine exactly three model families. Never shift lines to force a match.
+
+    If no model keeps the source line layout, return the first candidate (M2)
+    with a warning, so one row cannot stop a submission; strict=True raises.
+    """
     if len(candidates) != 3 or strategy not in ("medoid", "vote", "substitutions", "words"):
         raise ValueError("Expected three candidates and a known voting strategy")
     mask = line_mask(source)
     valid = [x for x in candidates if line_mask(x) == mask]
     if len(valid) != len(candidates):
         if not valid:
-            raise ValueError("No model preserved the source line layout")
+            if strict:
+                raise ValueError("No model preserved the source line layout")
+            warnings.warn("No model preserved the source line layout; using the first candidate")
+            return candidates[0]
         return valid[0]
     result = []
     for lines in zip(*(x.split("\n") for x in candidates)):

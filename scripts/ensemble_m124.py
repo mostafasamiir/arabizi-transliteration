@@ -114,7 +114,7 @@ def main():
             any(line_mask(y) != line_mask(x) for y in options) for x, options in zip(sources, rows))
         for strategy in ("medoid", "vote", "substitutions", "words"):
             start = time.perf_counter()
-            predicted = [combine(x, options, strategy) for x,options in zip(sources, rows)]
+            predicted = [combine(x, options, strategy, strict=True) for x,options in zip(sources, rows)]
             record(decoder+"_"+strategy, predicted, time.perf_counter()-start)
     normalized = {k:list(map(norm, v)) for k,v in models.items()}
     for alt in [("m1",), ("m4",), ("m4","m1")]:

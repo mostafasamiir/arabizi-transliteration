@@ -7,17 +7,17 @@
     {
       "model": "beam",
       "path": "m2_paired_handoff/m2_f3_2026-12-14_full-beam4top16_predictions.parquet",
-      "sha256": "d1e36a637c1774ac9b4e13f7d9e34537a2c412b1183f1fc3ab2a5daf0c346382"
+      "prediction_sha256": "92d74aefc24866f046955c43cc87a079d6294e0da89659136afa634309e3318f"
     },
     {
       "model": "m4",
       "path": "m4_paired_handoff/m4_f3_2026-12-14_paired_predictions.parquet",
-      "sha256": "309b58537b8b3b524195cb040a7cf3dcda78dc477037a71be5bce40447847dbb"
+      "prediction_sha256": "8425690aa006d2b80021a20307e3d7b37393ab3fb1e0fe7525a6b6395fad3ca7"
     },
     {
       "model": "m1",
       "path": "m1_f1_2026-12-14_official_predictions.parquet",
-      "sha256": "5454a3fdc47e1c491deeedf1a70704694f85a0e0e29fa3c38d8f2e7891a2244a"
+      "prediction_sha256": "a2e36ace32cd255df657988731ea68ae829d7fb26c72e6033e061dd882f961cc"
     }
   ],
   "prediction_sha256": "8cb2c1c34e83cb6b35f5e72a772c7d433e0aa6114a0832a0269b2ca27c170878",

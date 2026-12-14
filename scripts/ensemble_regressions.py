@@ -56,15 +56,16 @@ def changes(refs, base, voted, losses):
 
 
 def crossfit(folds, ratios, diff):
-    # Select a threshold without scoring its own fold. Ties favor less intervention.
+    # Select a threshold without scoring its own fold. Ties favor less intervention;
+    # infinity means "revert nothing", so the check can say the guard should be off.
     fallback = np.zeros(len(diff), dtype=bool)
     records = []
     for fold in range(5):
         test = folds == fold
-        cap = max(GRID, key=lambda x: (diff[~test & (ratios >= x)].sum(), x))
+        cap = max(GRID + (float("inf"),), key=lambda x: (diff[~test & (ratios >= x)].sum(), x))
         selected = test & (ratios >= cap)
         fallback |= selected
-        records.append(dict(fold=fold, threshold=cap, rows=int(test.sum()),
+        records.append(dict(fold=fold, threshold=None if cap == float("inf") else cap, rows=int(test.sum()),
                             saved_vs_vote=int(diff[selected].sum())))
     return fallback, records
 

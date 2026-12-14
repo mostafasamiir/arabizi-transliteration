@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import pyarrow.parquet as pq
+import rapidfuzz
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -29,6 +30,11 @@ def prediction_digest(ids, texts):
 
 def verify():
     spec = json.loads(CONTROL.read_text(encoding="utf-8"))
+    # Tied optimal alignments may resolve differently in another RapidFuzz version.
+    version_note = ("" if rapidfuzz.__version__ == spec["rapidfuzz"] else
+                    f" (RapidFuzz {rapidfuzz.__version__} installed, control made with {spec['rapidfuzz']})")
+    if version_note:
+        print("Warning:" + version_note)
     dev = load_dev(ROOT / "data/processed/rows_dev.parquet")
     problems = check_manifest(dev, DEFAULT_MANIFEST)
     if problems or fingerprint(dev) != spec["dev_sha256"]:
@@ -37,9 +43,10 @@ def verify():
     inputs = []
     for item in spec["inputs"]:
         path = ROOT / "experiments/results" / item["path"]
-        if hashlib.sha256(path.read_bytes()).hexdigest() != item["sha256"]:
-            raise ValueError(f"Changed control input: {path.name}")
         table = pq.read_table(path).to_pydict()
+        # Content, not file bytes: a re-written file with the same predictions still matches.
+        if prediction_digest(table["ID"], table["Predicted"]) != item["prediction_sha256"]:
+            raise ValueError(f"Changed control input: {path.name}")
         check_file(table, dev, False)
         inputs.append(table["Predicted"])
 
@@ -50,10 +57,10 @@ def verify():
             raise ValueError("Control lost the source line layout")
         predictions.append(text)
     if prediction_digest(dev["ID"], predictions) != spec["prediction_sha256"]:
-        raise ValueError("Ensemble predictions differ from the frozen control")
+        raise ValueError("Ensemble predictions differ from the frozen control" + version_note)
     metrics = corpus_metrics(dev["Egyptian"], predictions)
     if metrics != spec["metrics"]:
-        raise ValueError(f"Control metrics changed: {metrics}")
+        raise ValueError(f"Control metrics changed: {metrics}{version_note}")
     print(f"Verified {metrics['rows']} documents, CER {metrics['cer']:.4%}, WER {metrics['wer']:.4%}")
 
 

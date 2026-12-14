@@ -6,7 +6,7 @@
 
 Use [m124_guarded_v1](../experiments/ensemble_m124_control.json) as the baseline for subsequent experiments. Keep this manifest unchanged and use a separate output directory for new candidates. The baseline has 566,979 edits over 5,740,989 reference characters, 195,798 word errors over 979,201 words and four exact documents.
 
-With the frozen dev split and the three private prediction files at the paths in the manifest, run `python scripts/verify_ensemble_control.py`. The command verifies the dev manifest and input hashes, regenerates the vote in memory, checks a digest of all ordered IDs and raw predictions, then recomputes the official metrics. It does not overwrite any files. The recorded RapidFuzz version is useful if optimal alignments differ on another installation. The greedy prediction file is needed only for the broader experiments.
+With the frozen dev split and the three private prediction files at the paths in the manifest, run `python scripts/verify_ensemble_control.py`. The command verifies the dev manifest and a digest of each input's IDs and predictions (content, not file bytes), regenerates the vote in memory, checks a digest of all ordered IDs and raw predictions, then recomputes the official metrics. It does not overwrite any files. If the installed RapidFuzz version differs from the recorded one, it warns and names both versions in any mismatch error, since tied optimal alignments can resolve differently. The greedy prediction file is needed only for the broader experiments.
 
 ## What went wrong in the 703 documents?
 
@@ -38,7 +38,7 @@ Of 206 Beam documents switched back, 176 improved, 27 worsened and three tied ag
 
 ## Sensitivity and limits
 
-The 2%, 2.5%, 3%, 3.5% and 4% cutoffs saved 6,747, 7,215, 7,274, 6,992 and 6,300 edits respectively over plain Beam voting. A five-fold check grouped identical cleaned inputs by the splitter key. Each fold used a cutoff chosen on the other four from ten options. Four chose 3% and one chose 2.5%. The combined result was 567,207 errors (9.8800% CER), with savings in every fold. The 3% rule also improved the greedy combination by 7,033 edits.
+The 2%, 2.5%, 3%, 3.5% and 4% cutoffs saved 6,747, 7,215, 7,274, 6,992 and 6,300 edits respectively over plain Beam voting. A five-fold check grouped identical cleaned inputs by the splitter key. Each fold used a cutoff chosen on the other four from ten options or no reversion. Four chose 3% and one chose 2.5%. The combined result was 567,207 errors (9.8800% CER), with savings in every fold. The 3% rule also improved the greedy combination by 7,033 edits.
 
 For the fixed 3% rule, a paired document bootstrap (1,000 draws, seed 42) estimated 0.1015–0.1532 percentage points of CER reduction against plain Beam voting. We discovered the rule on this dev set. The folds and bootstrap measure sensitivity only. The hidden test distribution and the final combined inference runtime remain unknown.
 
