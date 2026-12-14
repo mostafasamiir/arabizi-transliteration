@@ -146,15 +146,18 @@ def detect_layout(header: List[str]) -> bool:
     True
     >>> detect_layout(["ID", "Franco"])
     False
-    >>> detect_layout(["id", "text"])
+    >>> detect_layout(["id", "franco"])          # the competition's testset.csv
+    False
+    >>> detect_layout(["id", "text"])  # doctest: +ELLIPSIS
     Traceback (most recent call last):
-    ValueError: Unexpected CSV header ['id', 'text'] ...
+    ValueError: Unexpected CSV header ['id', 'text']; expected ...
     """
-    # Strip spaces around names, e.g. " Franco" → "Franco".
-    cleaned = [name.strip() for name in header]
-    if cleaned == TRAIN_HEADER:
+    # Strip spaces around names (" Franco" → "Franco") and ignore letter case:
+    # the competition's testset.csv may write "id, franco".
+    cleaned = [name.strip().lower() for name in header]
+    if cleaned == [n.lower() for n in TRAIN_HEADER]:
         return True
-    if cleaned == TEST_HEADER:
+    if cleaned == [n.lower() for n in TEST_HEADER]:
         return False
     raise ValueError(
         f"Unexpected CSV header {header!r}; expected {TRAIN_HEADER} or {TEST_HEADER}"
