@@ -56,9 +56,16 @@ COMBINATIONS = [
 ]
 
 
-def fallback_tokens(model: NgramBaseline, rows) -> int:
-    """Token parts that reach F1, with exactly the routing prediction uses (model.f1_parts)."""
-    return sum(model.f1_parts(tok) for row in rows for tok in row.split())
+def fallback_counts(model: NgramBaseline, rows) -> "tuple[int, int, int]":
+    """(tokens, tokens needing F1, F1 parts), routed exactly like predict() (model.f1_line_counts)."""
+    tokens = need = parts = 0
+    for row in rows:
+        for line in row.split("\n"):
+            tokens += len(line.split())
+            n, p = model.f1_line_counts(line)
+            need += n
+            parts += p
+    return tokens, need, parts
 
 
 def main() -> int:
@@ -96,9 +103,10 @@ def main() -> int:
     chunks = data / "chunks_train.parquet"
     model.fit(chunks_without(chunks, excluded),
               context_chunks=chunks_without(chunks, excluded) if model.use_context else None)
+    n_tokens, n_need, n_parts = fallback_counts(model, src)
     print(f"Built in {(time.time() - started) / 60:.1f} min; F1 candidates: {len(model.f1_candidates):,}; "
-          f"held-out token parts reaching F1: {fallback_tokens(model, src):,} "
-          f"of {sum(len(r.split()) for r in src):,}")
+          f"held-out tokens needing F1: {n_need:,} of {n_tokens:,} ({n_need / max(n_tokens, 1):.1%}); "
+          f"F1 parts: {n_parts:,}")
 
     results, rows = [], {}
     for name, change in (VARIANTS if args.round == "single" else COMBINATIONS):

@@ -1,12 +1,15 @@
 # M1: tuning the character n-gram fallback, F1 (Member 1)
 
 **Why.** Words M1's dictionary doesn't know are transliterated letter by
-letter by F1 (character n-grams learned from word pairs). On dev, **14.1% of
-tokens** reach F1 (150,603 token parts out of 1.06M tokens, counted with the
-same routing as prediction, `NgramBaseline.f1_parts`: hyphen split first,
-then Arabic script, numbers and the dictionary), so its settings matter. (An
-earlier count of 12.4% on the held-out rows skipped the hyphen split and was
-only an approximation.) They had never been tuned: longest n-gram 4, the 60,000 most
+letter by F1 (character n-grams learned from word pairs). On dev, **5.0% of
+tokens need F1** (53,690 of 1.06M tokens; 56,683 F1 parts, since one
+hyphenated token can have several unknown parts). That's counted with exactly
+the routing prediction uses (`NgramBaseline.f1_line_counts`): standalone
+prefix words joined to the next word (`el ana`), hyphen splits, Arabic
+script, numbers and dictionary words never reach F1. Earlier counts in this
+doc (14.1% on dev, 12.4% on held-out rows) wrongly included standalone `el`
+and other attached prefixes, about 94,000 of them.
+F1's settings had never been tuned: longest n-gram 4, the 60,000 most
 frequent word pairs to learn from, Viterbi decoding.
 
 **What changed.**

@@ -532,12 +532,22 @@ class NgramBaseline:
             return out
         return map_punct(lead) + choice + self._trail(choice, trail)
 
+    def attaches_as_prefix(self, tokens: Sequence[str], k: int) -> bool:
+        """
+        Is tokens[k] a standalone prefix word that prediction joins to the next
+        word (el nas -> AlnAs)? A learned attach word with a following word
+        that has a letter or digit. Shared by predict() and the F1 count.
+        """
+        return (tokens[k].lower() in self.attach_words and k + 1 < len(tokens)
+                and re.search("[A-Za-z0-9]", tokens[k + 1]) is not None)
+
     def f1_parts(self, token: str) -> int:
         """
-        How many parts of a Franco token go to F1 at prediction time, with the
-        same routing as translate_token / translate_word: hyphen split first,
-        then Arabic script, numbers, the dictionary and letterless tokens are
-        handled without F1; whatever is left is transliterated by F1.
+        How many parts of ONE Franco token go to F1, with the same routing as
+        translate_token / translate_word: hyphen split first, then Arabic
+        script, numbers, the dictionary and letterless tokens are handled
+        without F1; whatever is left is transliterated by F1. Doesn't know
+        about the line: use f1_line_counts for that.
         """
         n = 0
         for part in self.hyphen_parts(token):
@@ -547,6 +557,22 @@ class NgramBaseline:
                     and key not in self.dictionary and any(ch.isalpha() for ch in core)):
                 n += 1
         return n
+
+    def f1_line_counts(self, line: str) -> "Tuple[int, int]":
+        """
+        (tokens that need F1, F1 parts) for one line, exactly as predict()
+        routes it: standalone prefix words that attach to the next word never
+        reach F1 (el ana), one at the end of a line does.
+        """
+        tokens = line.split(" ") if line else []
+        need = parts = 0
+        for k, token in enumerate(tokens):
+            if self.attaches_as_prefix(tokens, k):
+                continue
+            n = self.f1_parts(token)
+            need += n > 0
+            parts += n
+        return need, parts
 
     def translate_word(self, token: str) -> str:
         """One whitespace-separated Franco token → Arabic."""
@@ -811,8 +837,7 @@ class NgramBaseline:
                 keys = self._line_keys(tokens) if need_keys else None
                 prefix = ""
                 for k, token in enumerate(tokens):
-                    if (token.lower() in self.attach_words and k + 1 < len(tokens)
-                            and re.search("[A-Za-z0-9]", tokens[k + 1])):
+                    if self.attaches_as_prefix(tokens, k):
                         # attached to the next word; l + al- contracts to ll- also
                         # when both are standalone words (l el nas -> llnAs)
                         prefix = join_prefix(prefix, PREFIX_WORDS[token.lower()])

@@ -487,3 +487,16 @@ def test_f1_parts_follows_prediction_routing():
     assert m.f1_parts("el-nas-el-7elwa") == 1         # split, only "7elwa" unknown
     assert m.f1_parts("2024") == 0 and m.f1_parts("مصر") == 0 and m.f1_parts("...") == 0
     assert m.f1_parts("zzqx") == 1
+
+
+def test_f1_line_counts_skip_standalone_prefixes_like_prediction():
+    m = _model()
+    m.hyphens = "auto"
+    m.attach_words = ["el"]
+    m.dictionary.update({"ana": "أنا", "w": "و", "enta": "انت", "nas": "ناس"})
+    m.dictionary.pop("el", None)                       # "el" alone would go to F1 ...
+    assert m.f1_line_counts("el ana") == (0, 0)        # ... but it attaches to "ana"
+    assert m.f1_line_counts("ana el") == (1, 1)        # at the end of a line it doesn't
+    assert m.f1_line_counts("ana-w-enta") == (0, 0)
+    assert m.f1_line_counts("zzqx-qqzx ana") == (1, 2) # one token, two F1 parts
+    assert m.attaches_as_prefix(["el", "ana"], 0) and not m.attaches_as_prefix(["el", "..."], 0)
