@@ -140,3 +140,17 @@ def test_word_embeddings_train_on_our_text():
     vectors = train_embeddings(sentences, kind="fasttext", size=16, min_count=1, epochs=2)
     assert vectors["3ayz"].shape == (16,)
     assert vectors["3ayyz"].shape == (16,)       # FastText: an unseen spelling still gets a vector
+
+
+# ---------------------------------------------------------------- M4.2 decoding script
+def test_join_positions_mark_where_chunks_meet():
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    from m4_decoding import join_positions, metric_text
+    from src.preprocessing.chunker import join_row, split_row
+    plan = split_row("ana gay. enta fein?\n\ntamam", max_chars=12)
+    outputs = ["أنا جاي.", "أنت فين؟", "تمام"]
+    text = metric_text(join_row(plan, outputs))
+    assert join_positions(plan, outputs) == [8]           # between "جاي." and " أنت"
+    assert text[8:10] == " أ"
