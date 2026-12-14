@@ -56,9 +56,10 @@ def best_device():
 class Predictor:
     """A loaded model with one simple method: predict(raw Franco rows) -> Arabic rows."""
 
-    def __init__(self, model, name):
+    def __init__(self, model, name, *, decode=None):
         self.model = model
         self.name = name
+        self.decode = decode
 
     @classmethod
     def load(cls, folder, config=None, device=None, decode=None):
@@ -66,7 +67,7 @@ class Predictor:
 
         config: accepted for scripts/evaluate.py; the folder's own config.yaml is what counts.
         device: "cpu" or "cuda" (default: the GPU if there is one).
-        decode: "greedy" or "beam" for M3/M4 (default: what the model's config says).
+        decode: "greedy" or "beam" for M3/M4, "greedy" or "prefix_beam" for M2.
         """
         import importlib
 
@@ -86,7 +87,7 @@ class Predictor:
             if decode is not None and hasattr(model, "decode_mode"):
                 model.decode_mode = decode
 
-        return cls(model, name)
+        return cls(model, name, decode=decode)
 
     def predict(self, rows, batch_size=64):
         """Raw Franco rows -> finished Arabic rows (same number, same order)."""
@@ -96,6 +97,9 @@ class Predictor:
 
         if self.name == "ngram_baseline":
             outputs = self.model.predict(rows)                         # M1 has no batch size
+        elif self.name == "bilstm_ctc" and self.decode == "prefix_beam":
+            outputs = self.model.predict(rows, batch_size=batch_size, decode="prefix_beam",
+                                         beam_width=4, token_top_k=16)
         else:
             outputs = self.model.predict(rows, batch_size=batch_size)
 

@@ -111,7 +111,7 @@ class Batch:
     2
     """
 
-    ids: List[int] = field(default_factory=list)
+    ids: List[int | str] = field(default_factory=list)
     franco: List[str] = field(default_factory=list)
     egyptian: Optional[List[str]] = field(default_factory=list)
 
@@ -229,6 +229,8 @@ def read_batches(
     path: "str | Path",
     batch_size: int = BATCH_SIZE,
     bad_rows: Optional[List[BadRow]] = None,
+    *,
+    preserve_ids: bool = False,
 ) -> Iterator[Batch]:
     """
     Read a Franco CSV file and yield its valid rows in batches.
@@ -246,6 +248,8 @@ def read_batches(
     bad_rows : list, optional
         If given, every rejected row is appended to it as a BadRow, so the
         caller can report them. Blank physical lines are also recorded.
+    preserve_ids : bool
+        Keep the original spelling of numeric competition IDs, including leading zeros.
 
     Yields
     ------
@@ -277,9 +281,9 @@ def read_batches(
     # newline="": REQUIRED by the csv module so that line breaks inside quoted
     #             fields stay part of the text instead of ending the row.
     with open(path, encoding="utf-8-sig", newline="") as f:
-        reader = csv.reader(f)
+        reader = csv.reader(f, strict=preserve_ids)
 
-        header = next(reader)
+        header = next(reader, [])
         # header → ['ID', 'Franco', 'Egyptian']
         has_target = detect_layout(header)
         n_fields = 3 if has_target else 2
@@ -307,7 +311,7 @@ def read_batches(
                 continue
 
             # values → [1, 'n2l w t7weel el ta2a\nby7sl ...', 'نقل وتحويل الطاقة\n...']
-            batch.ids.append(values[0])
+            batch.ids.append(row[0] if preserve_ids else values[0])
             batch.franco.append(values[1])
             if has_target:
                 batch.egyptian.append(values[2])

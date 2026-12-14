@@ -1,0 +1,136 @@
+"""Resumable inference for the frozen M1 E7, M2 F3 and M4 F3 ensemble."""
+import hashlib
+import json
+import os
+import time
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import yaml
+
+from src.inference.consensus import guarded_vote
+from src.inference.predictor import Predictor, best_device, model_type
+from src.preprocessing.normalizer import unify_line_breaks
+
+NAMES = ("ngram_baseline", "bilstm_ctc", "transformer")
+NEURAL_FILES = ("config.yaml", "weights.pt", "vocab_franco.json", "vocab_arabic.json")
+
+
+def checkpoint_key(folder, expected):
+    """Check all model roles before a long run. Exclude optimizer and training logs."""
+    if model_type(folder) != expected:
+        raise ValueError(f"{folder}: expected {expected}")
+    cfg = yaml.safe_load((folder / "config.yaml").read_text(encoding="utf-8"))
+    files = NEURAL_FILES
+    if expected == "ngram_baseline":
+        files = ("config.yaml", "weights.json")
+        ng = cfg.get("char_ngrams", {})
+        if (ng.get("max_n"), ng.get("train_pairs")) != (6, 240000):
+            raise ValueError(f"{folder}: expected M1 E7 (6, 240000)")
+    elif expected == "bilstm_ctc" and cfg["model"].get("feature", "embedding") != "embedding":
+        raise ValueError(f"{folder}: expected the F3 embedding checkpoint")
+    h = hashlib.sha256()
+    for name in files:
+        path = folder / name
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                h.update(block)
+    return h.hexdigest()
+
+
+def _digest(data):
+    return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def _load_cache(path, key, count):
+    if not path.is_file():
+        return None
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        texts = record["texts"]
+        if (record["key"] == key and isinstance(texts, list) and len(texts) == count
+                and all(isinstance(x, str) for x in texts) and record["digest"] == _digest(texts)):
+            return texts
+    except (ValueError, KeyError, TypeError):
+        pass
+    print(f"Recomputing invalid cache {path.name}")
+    return None
+
+
+def _save_cache(path, key, texts):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as f:
+        json.dump(dict(key=key, texts=texts, digest=_digest(texts)), f, ensure_ascii=False)
+    os.replace(f.name, path)
+
+
+def _predict_cached(folder, name, mode, ids, rows, cache, settings, batch_size, block_rows, device):
+    # Load at most one model at a time. A fully cached run needs no model in memory.
+    predictor = None
+    answers = []
+    start = time.monotonic()
+    print(f"{name}: {mode} on {device}", flush=True)
+    for i in range(0, len(rows), block_rows):
+        chunk = rows[i:i + block_rows]
+        key = _digest([settings, ids[i:i + block_rows], chunk])
+        path = cache / name / f"{i:06d}-{key}.json"
+        texts = _load_cache(path, key, len(chunk))
+        cached = texts is not None
+        if not cached:
+            if predictor is None:
+                predictor = Predictor.load(folder, device=device, decode=mode)
+                if name == "transformer" and mode == "beam":
+                    predictor.model.beam_size = 5
+                    predictor.model.length_penalty = 0.6
+            texts = predictor.predict(chunk, batch_size=batch_size)
+            if len(texts) != len(chunk) or not all(isinstance(x, str) for x in texts):
+                raise ValueError(f"{name}: invalid predictions starting at row {i}")
+            _save_cache(path, key, texts)
+        answers.extend(texts)
+        print(f"  {len(answers)}/{len(rows)} rows, {time.monotonic()-start:.1f}s"
+              + (" (cached)" if cached else ""), flush=True)
+    return answers
+
+
+def from_checkpoints(folders, ids, rows, *, cache, batch_size=64, block_rows=128,
+                     device=None, m2_decode="prefix_beam", greedy=False):
+    if len(folders) != 3 or batch_size < 1 or block_rows < 1:
+        raise ValueError("Expected three checkpoints and positive batch and block sizes")
+    if m2_decode not in ("prefix_beam", "greedy"):
+        raise ValueError("Invalid M2 decoder")
+    device = device or best_device()
+    modes = (None, "greedy" if greedy else m2_decode, "greedy" if greedy else "beam")
+    keys = [checkpoint_key(folder, name) for folder, name in zip(folders, NAMES)]
+    # Invalidate caches after changes to preprocessing, feature, model or inference code.
+    src = Path(__file__).resolve().parents[1]
+    code = _digest([hashlib.sha256(p.read_bytes()).hexdigest()
+                    for sub in ("preprocessing", "features", "models", "inference")
+                    for p in sorted((src / sub).glob("*.py"))])
+    predictions = []
+    for folder, name, mode, key in zip(folders, NAMES, modes, keys):
+        settings = [code, key, mode, batch_size, str(device)]
+        predictions.append(_predict_cached(folder, name, mode, ids, rows, cache, settings,
+                                           batch_size, block_rows, device))
+    return combine_predictions(ids, rows, predictions)
+
+
+def from_parquet(paths, ids, rows):
+    """Replay already decoded predictions without loading any reference column."""
+    import pyarrow.parquet as pq
+
+    predictions = []
+    for path in paths:
+        data = pq.read_table(path, columns=["ID", "Franco", "Predicted"]).to_pydict()
+        if list(map(str, data["ID"])) != list(map(str, ids)) or data["Franco"] != rows:
+            raise ValueError(f"{path}: IDs, order or Franco input differ from the CSV")
+        predictions.append(data["Predicted"])
+    return combine_predictions(ids, rows, predictions)
+
+
+def combine_predictions(ids, rows, predictions):
+    if (len(predictions) != 3 or len(ids) != len(rows)
+            or any(len(p) != len(rows) for p in predictions)):
+        raise ValueError("M1, M2 and M4 must each predict every input row")
+    m1, m2, m4 = predictions
+    return [guarded_vote(unify_line_breaks(source), [b, c, a], row_id=row_id)
+            for row_id, source, a, b, c in zip(ids, rows, m1, m2, m4)]
