@@ -74,12 +74,15 @@ runs it on every model's dev predictions.
 
 **Main findings (M4, paired full dev)**
 
-1. **About half of the errors sit in 8% of the rows.** In 228 rows (7.9%) the output is under 90% of the
-   reference length. They hold 49% of all character errors; the other rows have 6.5% CER. In these rows the
-   reference is longer than its Franco (ratio 1.03 against 0.82 elsewhere) while the model's output follows
-   the Franco in both groups, so the reference most likely contains text that is not in the input (e.g. a
-   full Arabic paragraph for a short Franco list). This is also why long rows (≥ 3,100 characters) have
-   15.7% CER against 5–7% for the others. These rows stay in every headline score.
+1. **About half of the errors come from references that do not follow their input.** In 228 rows (7.9%)
+   the output is under 90% of the reference length; they hold 49% of all character errors, and the other rows
+   have 6.5% CER. Comparing them line by line (`scripts/m4_short_rows.py`): in 214 of them the reference has a
+   different number of lines than the Franco (extra paragraphs, or a different text on the same topic, 47.5%
+   of all errors), and in 10 more a reference line carries extra text such as an English translation. **No
+   output line was cut short** and only 1 of 31,212 lines reached the length limit, so the model is not
+   stopping early; it writes exactly the lines it was given. This is also why long rows (≥ 3,100 characters)
+   have 15.7% CER against 5–7% for the others, and why the matched-structure view (which contains only 7 of
+   these rows) gives 5.2%. These rows stay in every headline score.
 2. **Latin words are always wrong (100%).** References keep English as written (`PM2.5`), the model
    transliterates it (`بي إم ٢.٥`).
 3. **Diacritics (42.5%) and hamza forms (17.2%) are the hardest Arabic characters**: nothing in the Franco

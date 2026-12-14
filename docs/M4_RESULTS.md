@@ -63,8 +63,32 @@ From `src/evaluation/error_analysis.py` on `m4_f3_2026-12-14_paired_predictions.
 In these rows the reference is longer than the Franco would suggest: reference/Franco length ratio **1.03**
 against **0.82** for the other rows, while the model's output/Franco ratio is the same in both groups (0.80 /
 0.81). So the model follows its input; the reference contains text that the Franco does not have (for
-example a full Arabic paragraph for a short Franco list). A length ratio is a flag, not proof: these rows
-still need to be checked one by one (Member 1's plan M4.1). They stay in every headline score.
+example a full Arabic paragraph for a short Franco list). They stay in every headline score.
+
+**Why are they short? (Member 1's plan M4.1)** `scripts/m4_short_rows.py` compares each short row line by
+line (Franco line ↔ reference line ↔ output line) and puts it into one group. Diagnosis only: it reads the
+reference, so nothing in it may change predictions.
+
+| Group | Rows | Share of all errors | What it means |
+|---|---:|---:|---|
+| A. Reference has a different number of lines than the Franco | 214 | **47.5%** | The reference does not follow the input line by line: extra paragraphs, or a different text altogether |
+| B. Lines line up, but a reference line is much longer than its Franco line | 10 | 1.3% | Extra text inside a line, e.g. an English translation in brackets after each Arabic line |
+| C. An output line is much shorter than its own Franco line | **0** | **0%** | Would mean the model stopped early or skipped text |
+| E. None of these | 4 | 0.4% | Ordinary transliteration errors |
+
+- **No sign of early stopping, skipped text or length-cap hits.** Over all 2,901 rows, no output line is
+  under 60% of the length its Franco line predicts, and only 1 of 31,212 output lines reaches the length cap
+  (1.3 × input + 10). M4's output always has exactly as many lines as its Franco.
+- **The short rows are reference mismatches.** In group A the reference has more lines than the Franco in 145
+  rows and fewer in 69. Examples read one by one:
+  - ID 262271 and 96776: the Franco is a list (e.g. steps to compute a standard deviation); the reference is a
+    different Arabic text on the same topic (an article on confidence intervals).
+  - ID 220045: the Franco has the questions of an FAQ; the reference also has full answers under each one.
+  - ID 4190: the first lines match closely; the reference then continues with 8 lines the Franco does not have.
+  - ID 399870, 410954 (group B): each reference line ends with an English translation in brackets.
+- Only 7 of the 228 rows are in the matched-structure view, which is why M4's CER there is 5.2%.
+- Nothing here can be fixed by decoding or by the model: the missing text is not in the input, and the
+  team's rules forbid adding text that is not in the input. Chunk joins were not checked here (plan M4.2).
 
 **Error rate by character category** (reference characters replaced or deleted; share = part of all errors)
 
