@@ -242,7 +242,10 @@ def test_ctc_prefix_beam_matches_exhaustive_path_marginalization():
                                      for t, token in enumerate(path))
         collapsed_mass[output] = collapsed_mass.get(output, 0.0) + path_probability
     expected = max(collapsed_mass, key=collapsed_mass.get)
-    actual = tuple(ctc_prefix_beam_search(log_probs, 3, blank_id=2, beam_width=100))
+    # In this tiny vocabulary IDs 0 and 1 are ordinary labels, not reserved
+    # project control tokens, so explicitly allow them in the decoder.
+    actual = tuple(ctc_prefix_beam_search(log_probs, 3, blank_id=2, beam_width=100,
+                                         suppressed_ids=()))
     assert actual == expected
 
 
