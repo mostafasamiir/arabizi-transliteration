@@ -31,12 +31,14 @@ M2 and M3 (`INTERFACES.md` §7).
 keeps a cache of each decoder layer's inputs and computes only the newest position, which gives exactly the
 same scores (checked by a test) at a fraction of the cost.
 
-**Result.** One epoch over all 6.52M chunks (101,939 steps, 182 min): **CER 11.42%, WER 21.93%** on full dev.
-M4 beats the baseline clearly, is close to M2 on CER (11.22%) and better on WER (23.15%), and stays behind M3
-(10.55% / 19.04%). During training, `dev_small` CER fell from 17.9% (5,000 steps) to 12.3% (30,000), 11.5% (50,000) and
+**Result.** One epoch over all 6.52M chunks (101,939 steps, 182 min): **CER 10.59%, WER 21.06%** on full dev
+(paired `Franco_clean` input, `m4_f3_2026-12-14_paired`); 8.09% on the test-like view and 5.21% on the
+matched-structure view. *(Scored from the raw Franco before the §8.1 fix, the same checkpoint gave
+11.42% / 21.93%.)* During training, `dev_small` CER fell from 17.9% (5,000 steps) to 12.3% (30,000), 11.5% (50,000) and
 11.1% (100,000); the last 50,000 steps gained only 0.4 points, so the model had levelled off.
-Likely reasons M4 does not beat M3 at the same one-epoch budget: Transformers usually need more data or more
-steps than LSTMs to reach their best, and M4 uses only F3, while M3 also gets F4 word features.
+**[TBD: comparison with M2 and M3 once they are re-scored on the paired input.]** If M4 stays behind M3,
+likely reasons are that Transformers usually need more data or steps than LSTMs at the same one-epoch budget,
+and that M4 uses only F3 while M3 also gets F4 word features.
 
 ---
 
@@ -50,14 +52,14 @@ The same code is used for evaluation, test day and the demo (`src/inference/pred
 3. **Chunk** — each row is cut into chunks of at most 256 characters along line and sentence boundaries.
 4. **Predict in batches** — chunks from all rows are sorted by length and decoded 64 at a time.
 5. **Join** — chunk outputs go back to their rows in order, with the original line breaks; Latin digits
-   become Arabic-Indic digits (٠–٩).
+   become Arabic-Indic digits (٠–٩) and `,` `?` `;` `%` become `،` `؟` `؛` `٪` (rule P6, Project FAQ Q5/Q6).
 
 `scripts/predict.py` turns `test.csv` into the submission file and then re-opens it and checks:
 columns `ID, Egyptian`; same rows and IDs in the same order as `test.csv`; no empty predictions; same number
 of lines per row as the cleaned Franco; no 0–9 digits; readable Arabic. It prints PASS/FAIL for each.
 
-**Timing (3-hour rule).** Full dev (2,901 rows, about 5.7 million characters) on a T4: M4 beam 82 min,
-M3 beam 27.9 min, M3 greedy 2.1 min. All fit the limit for a test set of about the same size.
+**Timing (3-hour rule).** Full dev (2,901 rows, about 5.7 million characters) on a T4: M4 beam 80.6 min,
+M3 beam 27.9 min, M3 greedy 2.1 min, M1 2.5 s. All fit the limit for a test set of about the same size.
 
 ---
 
@@ -70,19 +72,21 @@ diacritics, Latin letters, digits, spaces and line breaks. It also reports CER b
 common confusions and (with the training vocabulary) seen vs unseen words. `notebooks/05_error_analysis.ipynb`
 runs it on every model's dev predictions.
 
-**Main findings (M4, full dev)**
+**Main findings (M4, paired full dev)**
 
-1. **About half of the errors are in the data, not the model.** In 223 rows (7.7%) the reference contains
-   text that is not in the Franco (e.g. a full Arabic paragraph for a short Franco list). These rows hold
-   45% of all character errors; without them M4's CER is 7.5%. This is also the main reason long rows
-   (≥ 3,100 characters) have 16.6% CER against 6–8% for the others.
+1. **About half of the errors sit in 8% of the rows.** In 228 rows (7.9%) the output is under 90% of the
+   reference length. They hold 49% of all character errors; the other rows have 6.5% CER. In these rows the
+   reference is longer than its Franco (ratio 1.03 against 0.82 elsewhere) while the model's output follows
+   the Franco in both groups, so the reference most likely contains text that is not in the input (e.g. a
+   full Arabic paragraph for a short Franco list). This is also why long rows (≥ 3,100 characters) have
+   15.7% CER against 5–7% for the others. These rows stay in every headline score.
 2. **Latin words are always wrong (100%).** References keep English as written (`PM2.5`), the model
    transliterates it (`بي إم ٢.٥`).
 3. **Diacritics (42.5%) and hamza forms (17.2%) are the hardest Arabic characters**: nothing in the Franco
    marks them.
-4. **The Arabizi digits are mostly learned**: ع (`3`) 8.9% and ح (`7`) 9.3% error, close to ordinary letters.
-5. **Spelling variants matter little**: normalizing ى/ي, أ/إ/آ/ا and diacritics only lowers CER from 11.4% to
-   11.0% (diagnostic only).
+4. **The Arabizi digits are mostly learned**: ع (`3`) 8.8% and ح (`7`) 9.3% error, close to ordinary letters.
+5. **Spelling variants matter little**: normalizing ى/ي, أ/إ/آ/ا and diacritics only lowers CER from 10.6% to
+   10.2% (diagnostic only).
 
 **[TBD: the same tables for M1–M3 from notebook 05, once their `*_predictions.parquet` files are shared.]**
 
@@ -95,16 +99,19 @@ words) show why character models win: one word has many spellings (`7aga`/`haga`
 
 ## Final selection
 
-| Model | CER | WER | Dev decoding time |
-|---|---:|---:|---:|
-| M1 n-gram baseline | ≈ 14.9% | [TBD] | [TBD] |
-| M2 BiLSTM-CTC (F3) | 11.22% | 23.15% | [TBD] |
-| **M3 Seq2Seq + attention (F3+F4), beam 5** | **10.55%** | **19.04%** | 27.9 min |
-| M4 Transformer (F3), beam 5 | 11.42% | 21.93% | 82 min |
+All on the paired full dev (`Franco_clean`, `INTERFACES.md` §8.1):
 
-**Choice: M3 with beam search** (`m3_f3f4_2026-12-12_full`), the lowest CER and WER on full dev, and fast
-enough (about 0.58 s per row). If the test set were large enough to break the 3-hour rule, M3 greedy
-(10.77%) is the fallback: `python scripts/predict.py --checkpoint <M3 run> --greedy`.
+| Model | CER | WER | Test-like CER | Matched CER | Dev decoding time |
+|---|---:|---:|---:|---:|---:|
+| M1 dictionary + n-gram (F1), E7 | 10.80% | 21.04% | 8.28% | 5.36% | seconds |
+| M2 BiLSTM-CTC (F3) | [TBD re-score] | | | | |
+| M3 Seq2Seq + attention (F3+F4), beam 5 | [TBD re-score] | | | | 27.9 min |
+| M4 Transformer (F3), beam 5 | 10.59% | 21.06% | 8.09% | 5.21% | 80.6 min |
+
+**[TBD: choice of the test-day model (or ensemble, Member 1) once M2 and M3 are re-scored on the paired
+input.]** The old raw-input scores cannot be compared with these. Rule for the choice: lowest full-dev CER,
+checked against the matched-structure view, and a decoding time inside the 3-hour limit; if beam search would
+break it, the same model's greedy decoding is the fallback (`python scripts/predict.py --checkpoint <run> --greedy`).
 
 **[TBD: test-set size, decoding time and the final submission file name on test day.]**
 
