@@ -1,0 +1,35 @@
+{
+  "name": "m124_guarded_v1",
+  "threshold": 0.03,
+  "rapidfuzz": "3.14.6",
+  "dev_sha256": "9b809913c4a4c8d443361811fcc9148c3bd002a2679aaffadc0d879d65af7a53",
+  "inputs": [
+    {
+      "model": "beam",
+      "path": "m2_paired_handoff/m2_f3_2026-12-14_full-beam4top16_predictions.parquet",
+      "sha256": "d1e36a637c1774ac9b4e13f7d9e34537a2c412b1183f1fc3ab2a5daf0c346382"
+    },
+    {
+      "model": "m4",
+      "path": "m4_paired_handoff/m4_f3_2026-12-14_paired_predictions.parquet",
+      "sha256": "309b58537b8b3b524195cb040a7cf3dcda78dc477037a71be5bce40447847dbb"
+    },
+    {
+      "model": "m1",
+      "path": "m1_f1_2026-12-14_official_predictions.parquet",
+      "sha256": "5454a3fdc47e1c491deeedf1a70704694f85a0e0e29fa3c38d8f2e7891a2244a"
+    }
+  ],
+  "prediction_sha256": "8cb2c1c34e83cb6b35f5e72a772c7d433e0aa6114a0832a0269b2ca27c170878",
+  "metrics": {
+    "cer": 0.09875981298692613,
+    "wer": 0.19995690363878305,
+    "exact_match": 0.0013788348845225785,
+    "char_errors": 566979,
+    "reference_characters": 5740989,
+    "word_errors": 195798,
+    "reference_words": 979201,
+    "exact_matches": 4,
+    "rows": 2901
+  }
+}
