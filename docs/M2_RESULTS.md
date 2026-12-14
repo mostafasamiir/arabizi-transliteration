@@ -1,5 +1,7 @@
 # M2 Results: BiLSTM + CTC
 
+The report-ready explanation of the vocabulary, features, architecture, CTC, and global metrics is in [`docs/report/member2_sections.md`](report/member2_sections.md).
+
 ## What did we compare?
 
 Both experiments use the same M2 BiLSTM + CTC model. The difference is how each Franco character enters the model:
