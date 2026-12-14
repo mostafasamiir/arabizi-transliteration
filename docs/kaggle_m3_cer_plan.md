@@ -141,7 +141,7 @@ T = round(info["train_time_min"], 1)
 ## What to check in the output
 
 - Cell 1 prints four run folders. If it prints `{}`, the `arabizi-m3-final` input is missing.
-- Each `evaluate.py` cell prints a JSON block with `cer`, `wer`, `decoder` and `predict_minutes`.
+- Each `evaluate.py` cell prints a JSON block with `cer`, `wer`, `decoding` and `inference_seconds`.
 - Cell 9 prints `Dev data and views match dev_views_manifest.json` and then a table. If it prints
   `STOP`, the Kaggle data version differs from the team's manifest; tell Claude before going on.
 

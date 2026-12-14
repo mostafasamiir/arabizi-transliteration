@@ -7,8 +7,10 @@ config and run name change.
 Dataset: `ali0sama/arabizi-team-data` (private; ask Member 3 to add you as a collaborator). It mounts at
 `/kaggle/input/datasets/ali0sama/arabizi-team-data`. Below that path is called `DATA`.
 
-Decoder flags (`--decode`, `--beam-size`, `--length-penalty`, `--beam-stop`) on `scripts/evaluate.py` change
-decoding for one evaluation without touching the checkpoint, and the results JSON records what ran.
+Decoder flags on `scripts/evaluate.py` change decoding for one evaluation without touching the checkpoint:
+`--decode greedy|beam|prefix_beam`; M2 only: `--beam-width`, `--beam-top-k` (with `prefix_beam`); M3/M4 only:
+`--beam-size`, `--length-penalty`, `--beam-stop k_finished|bounded` (M3). The results JSON records what ran
+(`decoding`), the prediction time (`inference_seconds`), the device and the peak GPU memory.
 The M3 CER-plan notebooks (re-scoring on `Franco_clean`, decoding study, word-ID dropout) are in
 [`kaggle_m3_cer_plan.md`](kaggle_m3_cer_plan.md).
 

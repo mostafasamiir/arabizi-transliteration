@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 from functools import partial
+from pathlib import Path
 
 import pytest
 
@@ -392,7 +393,7 @@ def test_evaluate_and_submission_paths_give_identical_outputs(data_dir, tmp_path
     via_evaluate = _predict("M3", folder, {}, rows, 2, used=used)
     via_predictor = Predictor.load(folder, device="cpu").predict(rows, batch_size=2)
     assert via_evaluate == via_predictor
-    assert used == {"decode": "beam", "beam_size": 3, "length_penalty": 0.6, "beam_stop": "k_finished"}
+    assert used == {"method": "beam", "beam_size": 3, "length_penalty": 0.6, "beam_stop": "k_finished"}
     _, table = assemble_results([1, 2, 3], rows, ["x", "y", "z"], via_evaluate)
     assert table["Predicted"] == via_predictor                         # P6 formatting is idempotent
 
@@ -412,14 +413,27 @@ def test_evaluate_decoder_flags_are_applied_and_recorded(data_dir, tmp_path, mon
                     "--length-penalty", "0.8", "--beam-stop", "bounded"]) == 0
     out = tmp_path / "experiments" / "results" / "dev_small"
     meta = json.loads((out / "m3_f3f4_2026-12-14_bounded.json").read_text(encoding="utf-8"))
-    assert meta["decoder"] == {"decode": "beam", "beam_size": 2, "length_penalty": 0.8, "beam_stop": "bounded"}
-    assert meta["dev_input"] == "Franco_clean" and meta["predict_device"] == "cpu"
-    assert meta["dev_char_errors"] / meta["dev_reference_characters"] == pytest.approx(meta["dev_cer"])
+    assert meta["decoding"] == {"method": "beam", "beam_size": 2, "length_penalty": 0.8, "beam_stop": "bounded"}
+    assert meta["dev_input"] == "Franco_clean" and meta["inference_device"] == "cpu"
+    assert meta["char_errors"] / meta["reference_characters"] == pytest.approx(meta["dev_cer"])
+    assert meta["inference_seconds"] >= 0 and meta["peak_gpu_mb"] is None
     assert ev.main([*common, "--run-name", "m3_f3f4_2026-12-14_greedy", "--decode", "greedy"]) == 0
     meta = json.loads((out / "m3_f3f4_2026-12-14_greedy.json").read_text(encoding="utf-8"))
-    assert meta["decoder"] == {"decode": "greedy"}
+    assert meta["decoding"] == {"method": "greedy"}
     assert pq.read_table(out / "m3_f3f4_2026-12-14_greedy_predictions.parquet").num_rows == 3
     assert yaml_unchanged(folder)
+    for wrong in (["--decode", "prefix_beam"], ["--beam-width", "4"], ["--beam-top-k", "16"]):
+        with pytest.raises(ValueError, match="only available for M2"):       # M2 CTC flags refused for M3
+            ev.main([*common, "--run-name", "m3_f3f4_2026-12-14_wrong", *wrong])
+    with pytest.raises(ValueError, match="must be positive"):
+        ev.main([*common, "--run-name", "m3_f3f4_2026-12-14_wrong", "--beam-size", "0"])
+
+
+def test_evaluate_refuses_seq2seq_flags_for_m2():
+    from scripts.evaluate import _predict
+    for decoder in ({"decode": "beam"}, {"beam_size": 5}, {"length_penalty": 0.6}, {"beam_stop": "bounded"}):
+        with pytest.raises(ValueError, match="M2 decodes with CTC"):        # raised before any loading
+            _predict("M2", Path("unused"), {}, ["x"], 1, decoder)
 
 
 def yaml_unchanged(folder):
