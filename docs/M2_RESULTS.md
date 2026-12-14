@@ -44,9 +44,9 @@ The runs used the same training configuration and stopping procedure, but they d
 
 After the tuning comparison, the F3 setup was trained for one pass over all **6,523,898 training chunks**. Training stopped at 101,939 steps (one epoch); the best checkpoint was step 100,000, selected using `dev_small` CER. It took 203.55 minutes.
 
-| Run | Full-dev CER | Full-dev WER | Exact rows | Character errors | Word errors |
+| Run | Training time | Full-dev CER | Full-dev WER | Exact rows | Character errors | Word errors |
 |---|---:|---:|---:|---:|---:|
-| M2 + F3, full training | **10.9672%** | **22.4178%** | 2 / 2,901 | 629,627 | 219,515 |
+| M2 + F3, full training | **203.55 min (about 3 h 24 min)** | **10.9672%** | **22.4178%** | 2 / 2,901 | 629,627 | 219,515 |
 
 Compared with the F3 tuning run, full training lowered CER from 11.2175% to 10.9672% and WER from 23.1468% to 22.4178%. Exact matches stayed low (2 rows for the full-trained model). This full-trained score is the M2 result to use in the final comparison with M3 and M4. Do not compare it as an equal-data training run against the F2 tuning score above.
 

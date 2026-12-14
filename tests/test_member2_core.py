@@ -223,6 +223,46 @@ def test_ctc_predict_converts_decoded_ascii_digits():
     assert model.predict(["a"]) == ["\u0661\u0662\u0663"]
 
 
+def test_ctc_prefix_beam_matches_exhaustive_path_marginalization():
+    import itertools
+    import math
+    torch = pytest.importorskip("torch")
+    from src.models.bilstm_ctc import collapse_ctc_path, ctc_prefix_beam_search
+
+    probabilities = torch.tensor([
+        [0.55, 0.35, 0.10],
+        [0.50, 0.10, 0.40],
+        [0.20, 0.60, 0.20],
+    ], dtype=torch.float64)
+    log_probs = probabilities.log()
+    collapsed_mass = {}
+    for path in itertools.product(range(3), repeat=3):
+        output = tuple(collapse_ctc_path(path, blank_id=2))
+        path_probability = math.prod(float(probabilities[t, token])
+                                     for t, token in enumerate(path))
+        collapsed_mass[output] = collapsed_mass.get(output, 0.0) + path_probability
+    expected = max(collapsed_mass, key=collapsed_mass.get)
+    actual = tuple(ctc_prefix_beam_search(log_probs, 3, blank_id=2, beam_width=100))
+    assert actual == expected
+
+
+def test_ctc_prefix_beam_handles_repeats_and_blank_separators():
+    torch = pytest.importorskip("torch")
+    from src.models.bilstm_ctc import ctc_prefix_beam_search
+
+    a, blank = 3, 4  # 0, 1, 2 are reserved control tokens.
+    probabilities = torch.tensor([
+        [0.001, 0.001, 0.001, 0.996, 0.001],
+        [0.001, 0.001, 0.001, 0.001, 0.996],
+        [0.001, 0.001, 0.001, 0.996, 0.001],
+    ], dtype=torch.float32)
+    decoded = ctc_prefix_beam_search(probabilities.log(), 3, blank, beam_width=4)
+    assert decoded == [a, a]
+
+    adjacent = probabilities[[0, 2]].log()
+    assert ctc_prefix_beam_search(adjacent, 2, blank, beam_width=4) == [a]
+
+
 def test_evaluation_assembly_rejects_empty_or_misaligned_rows():
     from scripts.evaluate import assemble_results
 

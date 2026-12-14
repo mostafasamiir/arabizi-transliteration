@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import math
 from pathlib import Path
+import time
 from typing import Sequence
 
 import torch
@@ -73,6 +74,93 @@ def greedy_ctc_decode(log_probs: torch.Tensor, output_lengths: torch.Tensor,
             raise ValueError(f"invalid CTC output length {n}")
         results.append(collapse_ctc_path(path[:n].tolist(), blank_id, suppressed_ids))
     return results
+
+
+def _logaddexp(left: float, right: float) -> float:
+    """Stable log(exp(left) + exp(right)) for Python float beam scores."""
+    if left == -math.inf:
+        return right
+    if right == -math.inf:
+        return left
+    high, low = (left, right) if left >= right else (right, left)
+    return high + math.log1p(math.exp(low - high))
+
+
+def ctc_prefix_beam_search(log_probs: torch.Tensor, output_length: int, blank_id: int,
+                           *, beam_width: int = 4, suppressed_ids: Sequence[int] = (0, 1, 2),
+                           token_top_k: int | None = None) -> list[int]:
+    """Decode one ``[time, classes]`` CTC sequence by prefix beam search.
+
+    Each prefix tracks separate blank-ending and nonblank-ending log mass.
+    ``token_top_k`` optionally limits each frame to its highest-scoring
+    nonblank labels; blank is always retained. ``None`` searches every label.
+    """
+    if log_probs.ndim != 2:
+        raise ValueError("one CTC sequence must have shape [time, classes]")
+    if output_length < 0 or output_length > log_probs.shape[0]:
+        raise ValueError(f"invalid CTC output length {output_length}")
+    if beam_width < 1:
+        raise ValueError("beam_width must be positive")
+    if token_top_k is not None and token_top_k < 1:
+        raise ValueError("token_top_k must be positive or None")
+    classes = int(log_probs.shape[1])
+    if not 0 <= blank_id < classes:
+        raise ValueError("blank_id is outside the CTC class dimension")
+
+    suppressed = {int(token) for token in suppressed_ids}
+    suppressed.discard(blank_id)
+    frames = log_probs[:output_length].detach().float().cpu().tolist()
+    if token_top_k is None:
+        candidates = [tuple(token for token in range(classes)
+                            if token != blank_id and token not in suppressed)
+                      for _ in range(output_length)]
+    else:
+        candidate_scores = log_probs[:output_length].detach().float().clone()
+        candidate_scores[:, blank_id] = -torch.inf
+        for token in suppressed:
+            if 0 <= token < classes:
+                candidate_scores[:, token] = -torch.inf
+        k = min(token_top_k, max(0, classes - len(suppressed) - 1))
+        if k:
+            top_ids = torch.topk(candidate_scores, k=k, dim=-1).indices.cpu().tolist()
+            candidates = [tuple(sorted(set(row))) for row in top_ids]
+        else:
+            candidates = [() for _ in range(output_length)]
+
+    neg_inf = -math.inf
+    # prefix -> (probability ending in blank, probability ending nonblank)
+    beams: dict[tuple[int, ...], tuple[float, float]] = {(): (0.0, neg_inf)}
+    for frame, frame_candidates in zip(frames, candidates):
+        next_beams: dict[tuple[int, ...], list[float]] = {}
+
+        def add(prefix: tuple[int, ...], *, blank: float = neg_inf,
+                nonblank: float = neg_inf) -> None:
+            scores = next_beams.setdefault(prefix, [neg_inf, neg_inf])
+            scores[0] = _logaddexp(scores[0], blank)
+            scores[1] = _logaddexp(scores[1], nonblank)
+
+        for prefix, (p_blank, p_nonblank) in beams.items():
+            total = _logaddexp(p_blank, p_nonblank)
+            add(prefix, blank=total + frame[blank_id])
+            for token in frame_candidates:
+                token_score = frame[token]
+                if prefix and token == prefix[-1]:
+                    # Repeating a label without an intervening blank keeps the prefix.
+                    add(prefix, nonblank=p_nonblank + token_score)
+                    # A second copy is possible only from a blank-ending path.
+                    add(prefix + (token,), nonblank=p_blank + token_score)
+                else:
+                    add(prefix + (token,), nonblank=total + token_score)
+
+        ranked = sorted(next_beams.items(),
+                        key=lambda item: (-_logaddexp(*item[1]), item[0]))
+        beams = {prefix: (scores[0], scores[1])
+                 for prefix, scores in ranked[:beam_width]}
+
+    if not beams:
+        return []
+    return list(max(beams.items(), key=lambda item: (_logaddexp(*item[1]),
+                                                      tuple(-x for x in item[0])))[0])
 
 
 class BiLSTMCTC(nn.Module):
@@ -188,12 +276,21 @@ class BiLSTMCTC(nn.Module):
         return loss
 
     @torch.inference_mode()
-    def predict_ids(self, src: torch.Tensor, src_len: torch.Tensor) -> list[list[int]]:
+    def predict_ids(self, src: torch.Tensor, src_len: torch.Tensor, *, decode: str = "greedy",
+                    beam_width: int = 4, token_top_k: int | None = None) -> list[list[int]]:
         was_training = self.training
         self.eval()
         try:
             log_probs, frame_lengths = self(src, src_len)
-            decoded = greedy_ctc_decode(log_probs, frame_lengths, self.blank_id)
+            if decode == "greedy":
+                decoded = greedy_ctc_decode(log_probs, frame_lengths, self.blank_id)
+            elif decode == "prefix_beam":
+                decoded = [ctc_prefix_beam_search(
+                    log_probs[:, i, :], int(length), self.blank_id,
+                    beam_width=beam_width, token_top_k=token_top_k)
+                    for i, length in enumerate(frame_lengths.tolist())]
+            else:
+                raise ValueError("decode must be 'greedy' or 'prefix_beam'")
             capped = []
             for row, source_n in zip(decoded, src_len.tolist()):
                 limit = math.floor(1.3 * source_n + 10)
@@ -207,7 +304,9 @@ class BiLSTMCTC(nn.Module):
             self.train(was_training)
 
     @torch.inference_mode()
-    def predict(self, raw_rows: Sequence[str], *, batch_size: int = 64) -> list[str]:
+    def predict(self, raw_rows: Sequence[str], *, batch_size: int = 64,
+                decode: str = "greedy", beam_width: int = 4,
+                token_top_k: int | None = None) -> list[str]:
         """Clean, predict, rejoin rows, and format Arabic digits per P6."""
         from src.preprocessing.cleaner import clean_franco, to_arabic_digits
         from src.preprocessing.chunker import join_row, split_row
@@ -233,11 +332,90 @@ class BiLSTMCTC(nn.Module):
                                  dtype=torch.long)
                 for i, seq in enumerate(encoded):
                     src[i, :len(seq)] = torch.tensor(seq)
-                decoded = self.predict_ids(src.to(device), lengths.to(device))
-                for (row_i, chunk_i, _), token_ids in zip(items, decoded):
+                if decode == "greedy":
+                    decoded = self.predict_ids(src.to(device), lengths.to(device))
+                elif decode == "prefix_beam":
+                    decoded = self.predict_ids(src.to(device), lengths.to(device),
+                                               decode=decode, beam_width=beam_width,
+                                               token_top_k=token_top_k)
+                else:
+                    raise ValueError("decode must be 'greedy' or 'prefix_beam'")
+                for (row_i, _, _), token_ids in zip(items, decoded):
                     outputs[row_i].append(self.arabic_vocab.decode(token_ids))
             return [to_arabic_digits(join_row(plan, row_outputs))
                     for plan, row_outputs in zip(plans, outputs)]
+        finally:
+            self.train(was_training)
+
+    @torch.inference_mode()
+    def predict_many(self, raw_rows: Sequence[str], *, batch_size: int = 64,
+                     decoders: dict[str, tuple[str, int, int | None]]) -> tuple[dict[str, list[str]], dict[str, float]]:
+        """Decode the same model frame probabilities with several CTC decoders.
+
+        Each decoder value is ``(method, beam_width, token_top_k)``. The
+        returned times include model forward, decoding, and row reconstruction;
+        model loading and reference scoring are excluded.
+        """
+        from src.preprocessing.cleaner import clean_franco, to_arabic_digits
+        from src.preprocessing.chunker import join_row, split_row
+
+        if batch_size < 1:
+            raise ValueError("batch_size must be positive")
+        if not decoders:
+            raise ValueError("at least one decoder is required")
+        for name, (method, width, top_k) in decoders.items():
+            if not name or method not in {"greedy", "prefix_beam"}:
+                raise ValueError("decoder names must be nonempty and methods greedy or prefix_beam")
+            if width < 1 or (top_k is not None and top_k < 1):
+                raise ValueError("beam width and optional token_top_k must be positive")
+        plans = [split_row(clean_franco(row)) for row in raw_rows]
+        flat_chunks = [(row_i, chunk_i, chunk.text)
+                       for row_i, plan in enumerate(plans)
+                       for chunk_i, chunk in enumerate(plan.chunks)]
+        outputs = {name: [[] for _ in plans] for name in decoders}
+        timings = {name: 0.0 for name in decoders}
+        device = next(self.parameters()).device
+        was_training = self.training
+        self.eval()
+        try:
+            for start in range(0, len(flat_chunks), batch_size):
+                items = flat_chunks[start:start + batch_size]
+                encoded = [self.franco_vocab.encode(text) for _, _, text in items]
+                if any(not x for x in encoded):
+                    raise ValueError("chunker returned an empty model input")
+                lengths = torch.tensor([len(x) for x in encoded], dtype=torch.long)
+                src = torch.full((len(encoded), int(lengths.max())), self.franco_vocab.pad_id,
+                                 dtype=torch.long)
+                for i, seq in enumerate(encoded):
+                    src[i, :len(seq)] = torch.tensor(seq)
+                forward_start = time.perf_counter()
+                log_probs, frame_lengths = self(src.to(device), lengths.to(device))
+                if device.type == "cuda":
+                    torch.cuda.synchronize(device)
+                forward_elapsed = time.perf_counter() - forward_start
+                for name, (method, width, top_k) in decoders.items():
+                    decode_start = time.perf_counter()
+                    if method == "greedy":
+                        decoded = greedy_ctc_decode(log_probs, frame_lengths, self.blank_id)
+                    else:
+                        decoded = [ctc_prefix_beam_search(
+                            log_probs[:, i, :], int(length), self.blank_id,
+                            beam_width=width, token_top_k=top_k)
+                            for i, length in enumerate(frame_lengths.tolist())]
+                    for (row_i, _, _), token_ids, source_n in zip(items, decoded, lengths.tolist()):
+                        limit = math.floor(1.3 * source_n + 10)
+                        if len(token_ids) > limit:
+                            LOGGER.warning("CTC output exceeded maximum length (%d > %d); truncating decoded output",
+                                           len(token_ids), limit)
+                            token_ids = token_ids[:limit]
+                        outputs[name][row_i].append(self.arabic_vocab.decode(token_ids))
+                    timings[name] += forward_elapsed + time.perf_counter() - decode_start
+            predictions = {
+                name: [to_arabic_digits(join_row(plan, row_outputs))
+                       for plan, row_outputs in zip(plans, decoder_outputs)]
+                for name, decoder_outputs in outputs.items()
+            }
+            return predictions, timings
         finally:
             self.train(was_training)
 
