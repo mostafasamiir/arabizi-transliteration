@@ -404,6 +404,7 @@ def test_evaluate_decoder_flags_are_applied_and_recorded(data_dir, tmp_path, mon
     folder = saved_m3(data_dir, tmp_path / "m3")
     (data_dir / "splits" / "dev_small_ids.txt").write_text("101\n102\n103\n", encoding="utf-8")
     monkeypatch.setattr(ev, "ROOT", tmp_path)                           # results go to tmp_path/experiments
+    monkeypatch.setattr(ev, "_cuda_available", lambda: False)           # same result on a GPU machine (Kaggle)
     common = ["--config", str(folder / "config.yaml"), "--checkpoint", str(folder), "--data-dir", str(data_dir),
               "--split", "dev_small", "--owner", "Member 3", "--model", "M3", "--features", "f3f4",
               "--train-data", "tune", "--train-steps", "0", "--train-time-min", "0"]
