@@ -11,6 +11,7 @@ import argparse
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 import yaml
@@ -84,16 +85,33 @@ def _read_dev(data_dir: Path, split: str) -> tuple[list[int], list[str], list[st
     return ids, franco, references
 
 
-def _predict(model_name: str, checkpoint: Path, config: dict, rows: list[str], batch_size: int) -> list[str]:
+def _predict(model_name: str, checkpoint: Path, config: dict, rows: list[str], batch_size: int,
+             *, decode: str = "greedy", beam_width: int = 4,
+             beam_top_k: int | None = None,
+             return_timing: bool = False) -> list[str] | tuple[list[str], float]:
     if model_name.lower() == "m2":
         from src.models.bilstm_ctc import BiLSTMCTC
         model = BiLSTMCTC.load(checkpoint, map_location="cuda" if _cuda_available() else "cpu")
-        return model.predict(rows, batch_size=batch_size)
+        start = time.perf_counter()
+        if decode == "greedy":
+            predictions = model.predict(rows, batch_size=batch_size)
+        elif decode == "prefix_beam":
+            predictions = model.predict(rows, batch_size=batch_size, decode=decode,
+                                       beam_width=beam_width, token_top_k=beam_top_k)
+        else:
+            raise ValueError("M2 decode must be 'greedy' or 'prefix_beam'")
+        elapsed = time.perf_counter() - start
+        return (predictions, elapsed) if return_timing else predictions
     if model_name.lower() == "m3":
+        if decode != "greedy":
+            raise ValueError("CTC prefix beam decoding is only available for M2")
         # Decoding follows the checkpoint's evaluation settings (beam 5, length penalty 0.6).
         from src.models.seq2seq_attention import Seq2SeqAttention
         model = Seq2SeqAttention.load(checkpoint, map_location="cuda" if _cuda_available() else "cpu")
-        return model.predict(rows, batch_size=batch_size)
+        start = time.perf_counter()
+        predictions = model.predict(rows, batch_size=batch_size)
+        elapsed = time.perf_counter() - start
+        return (predictions, elapsed) if return_timing else predictions
     try:
         from src.inference.predictor import Predictor
     except ImportError as exc:
@@ -103,7 +121,12 @@ def _predict(model_name: str, checkpoint: Path, config: dict, rows: list[str], b
     predictor = Predictor.load(checkpoint, config=config)
     if not hasattr(predictor, "predict"):
         raise RuntimeError("loaded shared Predictor has no predict(rows) API")
-    return predictor.predict(rows, batch_size=batch_size)
+    if decode != "greedy":
+        raise ValueError("CTC prefix beam decoding is only available for M2")
+    start = time.perf_counter()
+    predictions = predictor.predict(rows, batch_size=batch_size)
+    elapsed = time.perf_counter() - start
+    return (predictions, elapsed) if return_timing else predictions
 
 
 def _cuda_available() -> bool:
@@ -129,6 +152,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--train-time-min", type=float, required=True)
     parser.add_argument("--notes", default="")
     parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--decode", choices=("greedy", "prefix_beam"), default="greedy",
+                        help="M2 CTC decoder; greedy remains the default")
+    parser.add_argument("--beam-width", type=int, default=4)
+    parser.add_argument("--beam-top-k", type=int, default=None,
+                        help="optional top nonblank labels per frame; blank is always included")
     return parser
 
 
@@ -142,7 +170,12 @@ def main(argv: list[str] | None = None) -> int:
     root = args.data_dir or Path(config.get("data_dir", "data"))
     data_dir = root if root.is_absolute() else ROOT / root
     ids, franco, references = _read_dev(data_dir, args.split)
-    predictions = _predict(args.model, args.checkpoint, config, franco, args.batch_size)
+    if args.beam_width < 1 or (args.beam_top_k is not None and args.beam_top_k < 1):
+        raise ValueError("beam width and optional beam top-k must be positive")
+    predictions, inference_seconds = _predict(
+        args.model, args.checkpoint, config, franco, args.batch_size,
+        decode=args.decode, beam_width=args.beam_width, beam_top_k=args.beam_top_k,
+        return_timing=True)
     metrics, table_data = assemble_results(ids, franco, references, predictions)
 
     try:
@@ -155,6 +188,13 @@ def main(argv: list[str] | None = None) -> int:
         results_dir = results_dir / "dev_small"
     results_dir.mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.Table.from_pydict(table_data), results_dir / f"{args.run_name}_predictions.parquet")
+    if args.model == "M2":
+        decoding = ({"method": "greedy"} if args.decode == "greedy" else {
+            "method": "ctc_prefix_beam", "beam_width": args.beam_width,
+            "top_nonblank_per_frame": args.beam_top_k})
+    else:
+        decoding = {"method": "checkpoint_config",
+                    "settings": config.get("evaluation") or {}}
     metadata = {
         "run_name": args.run_name,
         "owner": args.owner,
@@ -163,9 +203,16 @@ def main(argv: list[str] | None = None) -> int:
         "train_data": args.train_data,
         "train_steps": args.train_steps,
         "dev_input": "Franco_clean",                 # INTERFACES §8.1 dev input protocol
+        "decoding": decoding,
+        "inference_seconds": inference_seconds,
         "dev_cer": metrics["cer"],
         "dev_wer": metrics["wer"],
         "dev_exact_match": metrics["exact_match"],
+        "char_errors": metrics["char_errors"],
+        "reference_characters": metrics["reference_characters"],
+        "word_errors": metrics["word_errors"],
+        "reference_words": metrics["reference_words"],
+        "exact_matches": metrics["exact_matches"],
         "train_time_min": args.train_time_min,
         "checkpoint_path": str(args.checkpoint),
         "config_path": str(args.config),
@@ -175,7 +222,9 @@ def main(argv: list[str] | None = None) -> int:
         metadata["notes"] = f"{args.split} diagnostic; not an official full-dev result. {args.notes}".strip()
     (results_dir / f"{args.run_name}.json").write_text(
         json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({"split": args.split, "rows": len(ids), **metrics}, ensure_ascii=False, indent=2))
+    print(json.dumps({"split": args.split, "rows": len(ids),
+                      "inference_seconds": inference_seconds, **metrics},
+                     ensure_ascii=False, indent=2))
     return 0
 
 

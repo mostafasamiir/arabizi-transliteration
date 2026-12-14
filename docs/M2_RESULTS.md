@@ -1,68 +1,69 @@
-# M2 Results: BiLSTM + CTC (F2 and F3)
+# M2 Results: BiLSTM + CTC
 
 ## What did we compare?
 
 Both experiments use the same M2 BiLSTM + CTC model. The difference is how each Franco character enters the model:
 
-- **F2 - one-hot:** a character is represented by a vector with one `1` and the rest `0`s.
+- **F2 — one-hot:** a character is represented by a vector with one `1` and the rest `0`s.
 - **F3 — trainable embedding:** the model learns a small vector for each character while training.
 
-Flow: **Franco characters -> F2 or F3 representation -> same M2 model -> Arabic prediction -> score against the reference.**
+Flow: **Franco characters → F2 or F3 representation → same M2 model → Arabic prediction → score against the reference.**
 
-## The feature numbers
+## Feature sizes
 
-The Franco vocabulary has **257 symbols** and the Arabic target vocabulary has **258 symbols**. Both runs use these same vocabularies.
+The Franco vocabulary has **257 symbols** and the Arabic target vocabulary has **258 symbols**.
 
-| Feature | Numbers given to the model for one Franco character | Total M2 parameters |
+| Feature | Representation for one Franco character | Total M2 parameters |
 |---|---|---:|
 | F2 | 257 values: one `1`, the other 256 are `0` | 2,764,034 |
-| F3 | 128 learned values (an embedding vector) | 2,532,738 |
+| F3 | 128 learned values | 2,532,738 |
 
-For example, F2 represents a character by a 257-position one-hot vector. F3 represents it with 128 learned numbers. The **128** is fixed by the configuration; the actual decimal values are learned during training and are stored in the checkpoint. The total parameter count is for the whole model, not just the character representation.
+The 128-dimensional embedding is set in the configuration. Its values are learned during training and saved in the checkpoint. Parameter count covers the whole model.
 
-## Tuning-run comparison
+## Final full-dev results
 
-F2 and F3 were trained on the same **200,000-chunk tuning subset**. Both best checkpoints were then scored on the same **2,901 full-dev rows** from Kaggle dataset version 2. Lower CER and WER are better.
+The latest evaluation follows the updated M1 evaluation contract: it uses `Franco_clean` as input and scores predictions against the same **2,901 full-dev rows**. Lower CER and WER are better.
 
-| Feature | Character representation | CER | WER | Entire rows exactly correct |
-|---|---|---:|---:|---:|
-| F2 | One-hot vectors | 11.27% | 23.31% | 2 / 2,901 |
-| F3 | Trainable embeddings | 11.22% | 23.15% | 3 / 2,901 |
+| Run | Decoder | CER | WER | Exact rows | Character errors | Word errors | Inference time |
+|---|---|---:|---:|---:|---:|---:|---:|
+| M2 + F3, full training | Greedy | 10.1463% | 21.4222% | 2 / 2,901 | 582,497 | 209,766 | 45.59 sec |
+| M2 + F3, full training | Prefix beam, width 4, top 16 | **10.1000%** | **21.2323%** | 2 / 2,901 | 579,842 | 207,907 | 1,485.21 sec (24 min 45 sec) |
 
-F3 made **2,761 fewer character errors** and **1,575 fewer word errors** than F2. Its scores are better, but only by a small amount.
+Beam 4 with top 16 reduced errors relative to greedy by **2,655 characters** and **1,859 words**. Its score improvement is small and its inference took much longer, so the decoder choice depends on whether that small gain is worth the extra time.
 
-## Training details
+Both runs use checkpoint `m2_f3_2026-12-12_full`, trained for one pass over **6,523,898 training chunks**. Training stopped at step 101,939; the selected best checkpoint was step 100,000. Training took **203.55 minutes**. The full-dev prediction time is separate from training time.
 
-| Feature | Best checkpoint | Run stopped at | Training time |
+## Diagnostic views
+
+The diagnostics script also scores designated subsets of the same dev predictions. These are useful for understanding behavior; they are not separate test sets.
+
+| Decoder | Full dev CER | Test-like CER | Matched-structure CER | Untouched-by-copy-removal CER |
+|---|---:|---:|---:|---:|
+| Greedy | 10.15% | 7.66% | 4.82% | 8.55% |
+| Prefix beam, width 4, top 16 | 10.10% | 7.61% | 4.77% | 8.50% |
+
+The test-like view excludes 674 rows with the noted special cases. The matched-structure view contains 1,713 rows, and the untouched-by-copy-removal view contains 1,952 rows. The checks confirmed that the dev data and subset definitions match `dev_views_manifest.json`.
+
+## Earlier F2/F3 tuning comparison
+
+The F2 and F3 tuning-run scores below were recorded before the updated paired-input evaluation. They are **historical results** and should not be compared directly with the corrected full-training results above. The old F2 checkpoint/result is not available to rerun, so there is no corrected F2 result in this report.
+
+| Feature | Historical CER | Historical WER | Exact rows |
 |---|---:|---:|---:|
-| F2 | 80,000 steps | 100,000 steps | 115.81 min |
-| F3 | 115,000 steps | 120,000 steps | 225.42 min |
+| F2, tuning subset | 11.27% | 23.31% | 2 / 2,901 |
+| F3, tuning subset | 11.22% | 23.15% | 3 / 2,901 |
 
-The runs used the same training configuration and stopping procedure, but they did not use the same number of steps or training time. F3's best checkpoint came later, so present this as a comparison of the runs, not a strict equal-time comparison.
-
-## M2 F3 trained on the full training pool
-
-After the tuning comparison, the F3 setup was trained for one pass over all **6,523,898 training chunks**. Training stopped at 101,939 steps (one epoch); the best checkpoint was step 100,000, selected using `dev_small` CER. It took 203.55 minutes.
-
-| Run | Full-dev CER | Full-dev WER | Exact rows | Character errors | Word errors |
-|---|---:|---:|---:|---:|---:|
-| M2 + F3, full training | **10.9672%** | **22.4178%** | 2 / 2,901 | 629,627 | 219,515 |
-
-Compared with the F3 tuning run, full training lowered CER from 11.2175% to 10.9672% and WER from 23.1468% to 22.4178%. Exact matches stayed low (2 rows for the full-trained model). This full-trained score is the M2 result to use in the final comparison with M3 and M4. Do not compare it as an equal-data training run against the F2 tuning score above.
-
-## Simple explanation
-
-> We tested two ways to represent Franco characters, while keeping the M2 model the same. F2 uses one-hot vectors; F3 learns character embeddings. We scored both best checkpoints on the same 2,901-row development set. F3 was slightly better in CER and WER, but it trained longer, so the result is a small advantage in these runs rather than proof that F3 is always better.
+These earlier scores suggested a small F3 advantage for those runs only. They do not establish a fair F2-versus-F3 result under the new evaluation contract.
 
 ## What the scores mean
 
 - **CER:** character mistakes divided by the number of reference characters.
 - **WER:** word mistakes divided by the number of reference words.
-- **Exact row:** the entire predicted row must match. A long row counts as wrong if even one part differs, which is why these counts are low.
+- **Exact row:** the whole predicted row must match; one error makes the row incorrect.
 
 ## Run records
 
-- F2: `m2_f2_2026-12-11_tune`; best checkpoint chosen by `dev_small` CER, then scored on full dev.
-- F3: `m2_f3_2026-12-12_tune`; best checkpoint chosen by `dev_small` CER, then scored on full dev.
-- Full-trained F3: `m2_f3_2026-12-12_full`; one pass over the full training chunk pool; best checkpoint chosen by `dev_small` CER, then scored on full dev.
-- Vocabulary sizes and parameter counts are from the Kaggle training logs and vocabulary-build report.
+- Full-trained F3 greedy: `m2_f3_2026-12-14_paired-greedy`.
+- Full-trained F3 prefix beam: `m2_f3_2026-12-14_full-beam4top16`.
+- Both use checkpoint `m2_f3_2026-12-12_full`, trained on the full training chunk pool.
+- Historical tuning runs: `m2_f2_2026-12-11_tune` and `m2_f3_2026-12-12_tune`.
