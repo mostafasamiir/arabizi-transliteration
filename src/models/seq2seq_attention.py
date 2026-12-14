@@ -22,6 +22,12 @@ Architecture (Luong et al. 2015, "general" attention)::
 * **Decoding** goes through ``src/inference/decoding.py``: greedy during
   training (dev_small), beam 5 + length penalty 0.6 for final results, at most
   ``1.3 × chunk + 10`` characters per chunk (INTERFACES §7.1).
+* ``evaluation.beam_stop`` (``k_finished`` default, or ``bounded``) picks
+  when beam search ends an item (see ``decoding.beam_search``).
+* ``model.word_dropout`` (default 0): during training only, that share of
+  known words get the unknown word ID (one draw per word, shared by all its
+  characters), so the model also learns to read words F4 does not know.
+  Character, length and dense features are kept.
 * :meth:`attention_map` returns the attention matrix of one chunk for the
   plots in ``notebooks/04_model_comparison.ipynb``.
 
@@ -42,9 +48,9 @@ from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
 from src.features.char2word import Char2WordEncoder
 from src.features.char_embeddings import CharEmbedding
 from src.features.vocab import CharVocab
-from src.features.word_features import (NUM_DENSE, NUM_LENGTH_IDS, WORD_PAD, WordVocab,
-                                        batch_word_features)
-from src.inference.decoding import beam_search, greedy_decode, max_output_length
+from src.features.word_features import (NUM_DENSE, NUM_LENGTH_IDS, WORD_PAD, WORD_SPACE, WORD_UNK,
+                                        WordVocab, batch_word_features)
+from src.inference.decoding import STOP_MODES, beam_search, greedy_decode, max_output_length
 
 
 class Seq2SeqAttention(nn.Module):
@@ -76,8 +82,14 @@ class Seq2SeqAttention(nn.Module):
         self.decode_mode = ev.get("decode", "beam")
         self.beam_size = int(ev.get("beam_size", 5))
         self.length_penalty = float(ev.get("length_penalty", 0.6))
+        self.beam_stop = ev.get("beam_stop", "k_finished")
         if self.decode_mode not in {"beam", "greedy"}:
             raise ValueError("evaluation.decode must be 'beam' or 'greedy'")
+        if self.beam_stop not in STOP_MODES:
+            raise ValueError(f"evaluation.beam_stop must be one of {STOP_MODES}")
+        self.word_dropout = float(cfg.get("word_dropout", 0.0))
+        if not 0 <= self.word_dropout < 1:
+            raise ValueError("model.word_dropout must be in [0, 1)")
 
         # ---- encoder -------------------------------------------------------
         self.src_embedding = CharEmbedding(len(franco_vocab), emb, franco_vocab.pad_id)
@@ -131,6 +143,8 @@ class Seq2SeqAttention(nn.Module):
         x = self.src_embedding(src)
         if self.use_word_features:
             word_ids, length_ids, dense = batch_word_features(texts, self.word_vocab, width=src.shape[1])
+            if self.training and self.word_dropout > 0:
+                word_ids = drop_words(word_ids, self.word_dropout)
             word_ids, length_ids, dense = (t.to(src.device) for t in (word_ids, length_ids, dense))
             x = torch.cat([x, self.word_embedding(word_ids), self.length_embedding(length_ids),
                            dense.to(x.dtype)], dim=-1)
@@ -209,8 +223,15 @@ class Seq2SeqAttention(nn.Module):
         return src.to(self.device), lengths.to(self.device)
 
     @torch.inference_mode()
-    def decode_chunks(self, texts: Sequence[str], *, decode: str | None = None) -> list[str]:
-        """Transliterate already-cleaned chunks (≤256 chars each) in one batch."""
+    def decode_chunks(self, texts: Sequence[str], *, decode: str | None = None, stats: list | None = None,
+                      n_best: int | None = None) -> list:
+        """Transliterate already-cleaned chunks (≤256 chars each) in one batch.
+
+        ``stats``: a list that gets one beam-search record per chunk
+        (``decoding.beam_search``); greedy records only ``reason`` and length.
+        ``n_best``: beam only; return per chunk up to ``n_best`` candidate
+        dicts (``text``, ``log_prob``, ``score``, ``status``), best first.
+        """
         decode = decode or self.decode_mode
         if decode not in {"beam", "greedy"}:
             raise ValueError("decode must be 'beam' or 'greedy'")
@@ -224,19 +245,35 @@ class Seq2SeqAttention(nn.Module):
             common = dict(max_lengths=caps, sos_id=self.arabic_vocab.sos_id, eos_id=self.arabic_vocab.eos_id,
                           device=self.device, banned_ids=self.banned_ids)
             if decode == "greedy":
+                if n_best is not None:
+                    raise ValueError("n_best candidates need beam search")
                 ids = greedy_decode(self._step, state, **common)
-            else:
-                ids = beam_search(self._step, state, self._reorder, beam_size=self.beam_size,
-                                  alpha=self.length_penalty, **common)
-            return [self.arabic_vocab.decode(seq) for seq in ids]
+                if stats is not None:
+                    stats.extend({"reason": "cap" if len(seq) >= cap else "eos", "steps": len(seq),
+                                  "best_length": len(seq)} for seq, cap in zip(ids, caps))
+                return [self.arabic_vocab.decode(seq) for seq in ids]
+            ids = beam_search(self._step, state, self._reorder, beam_size=self.beam_size,
+                              alpha=self.length_penalty, stop=self.beam_stop, stats=stats, n_best=n_best,
+                              **common)
+            if n_best is None:
+                return [self.arabic_vocab.decode(seq) for seq in ids]
+            return [[{"text": self.arabic_vocab.decode(c["ids"]), "log_prob": c["log_prob"],
+                      "score": c["score"], "status": c["status"]} for c in item] for item in ids]
         finally:
             self.train(was_training)
 
     @torch.inference_mode()
-    def predict(self, raw_rows: Sequence[str], *, batch_size: int = 64, decode: str | None = None) -> list[str]:
-        """Raw Franco rows → finished Arabic rows (clean, chunk, decode, join, P6 digits)."""
-        from src.preprocessing.chunker import join_row, split_row
-        from src.preprocessing.cleaner import clean_franco, to_arabic_digits
+    def predict_chunks(self, raw_rows: Sequence[str], *, batch_size: int = 64, decode: str | None = None,
+                       with_stats: bool = False, n_best: int | None = None) -> dict:
+        """The steps of :meth:`predict` before joining, kept per chunk (for decoding studies).
+
+        Returns ``{"plans", "outputs"}`` (``outputs[r][k]``: text of chunk ``k``
+        of row ``r``), plus ``"stats"`` (same shape) when ``with_stats`` and
+        ``"candidates"`` (same shape, lists of dicts) when ``n_best``. With
+        ``n_best`` the outputs are the top candidates, so they equal a plain run.
+        """
+        from src.preprocessing.chunker import split_row
+        from src.preprocessing.cleaner import clean_franco
 
         if batch_size < 1:
             raise ValueError("batch_size must be positive")
@@ -245,11 +282,35 @@ class Seq2SeqAttention(nn.Module):
         # Longest first: similar lengths share a batch, so little padding is decoded.
         order = sorted(range(len(flat)), key=lambda i: -len(flat[i][2]))
         outputs: list[list[str]] = [[""] * len(plan.chunks) for plan in plans]
+        stats = [[None] * len(plan.chunks) for plan in plans] if with_stats else None
+        cands = [[None] * len(plan.chunks) for plan in plans] if n_best else None
         for start in range(0, len(order), batch_size):
             part = [flat[i] for i in order[start:start + batch_size]]
-            for (r, k, _), text in zip(part, self.decode_chunks([p[2] for p in part], decode=decode)):
-                outputs[r][k] = text
-        return [to_arabic_digits(join_row(plan, row)) for plan, row in zip(plans, outputs)]
+            part_stats: list | None = [] if with_stats else None
+            decoded = self.decode_chunks([p[2] for p in part], decode=decode, stats=part_stats, n_best=n_best)
+            for j, (r, k, _) in enumerate(part):
+                if n_best:
+                    cands[r][k] = decoded[j]
+                    outputs[r][k] = decoded[j][0]["text"] if decoded[j] else ""
+                else:
+                    outputs[r][k] = decoded[j]
+                if with_stats:
+                    stats[r][k] = part_stats[j]
+        result = {"plans": plans, "outputs": outputs}
+        if with_stats:
+            result["stats"] = stats
+        if n_best:
+            result["candidates"] = cands
+        return result
+
+    @torch.inference_mode()
+    def predict(self, raw_rows: Sequence[str], *, batch_size: int = 64, decode: str | None = None) -> list[str]:
+        """Raw Franco rows → finished Arabic rows (clean, chunk, decode, join, P6 digits)."""
+        from src.preprocessing.chunker import join_row
+        from src.preprocessing.cleaner import to_arabic_digits
+
+        done = self.predict_chunks(raw_rows, batch_size=batch_size, decode=decode)
+        return [to_arabic_digits(join_row(plan, row)) for plan, row in zip(done["plans"], done["outputs"])]
 
     @torch.inference_mode()
     def attention_map(self, chunk: str) -> tuple[str, list[list[float]]]:
@@ -304,3 +365,31 @@ class Seq2SeqAttention(nn.Module):
             weights = torch.load(folder / "weights.pt", map_location=map_location)
         model.load_state_dict(weights)
         return model.to(map_location)
+
+
+def drop_words(word_ids: torch.Tensor, p: float, generator: torch.Generator | None = None) -> torch.Tensor:
+    """Word-ID dropout: replace a share ``p`` of known words by ``WORD_UNK``.
+
+    One random draw per **word**, shared by all of its characters (a word is
+    a run of equal known IDs; spaces, padding and unknown words are never
+    changed), so the model sees whole unknown words, as at test time.
+
+    >>> ids = torch.tensor([[5, 5, 5, 2, 7, 7, 2, 1, 1, 0]])
+    >>> drop_words(ids, 0.0).tolist() == ids.tolist()
+    True
+    >>> out = drop_words(ids, 0.999999)
+    >>> out.tolist()
+    [[1, 1, 1, 2, 1, 1, 2, 1, 1, 0]]
+    """
+    if p <= 0:
+        return word_ids
+    known = word_ids > WORD_SPACE
+    prev = torch.nn.functional.pad(word_ids[:, :-1], (1, 0), value=WORD_PAD)
+    prev_known = torch.nn.functional.pad(known[:, :-1], (1, 0), value=False)
+    starts = known & ~(prev_known & (prev == word_ids))
+    draws = torch.rand(word_ids.shape, generator=generator, device=word_ids.device) < p
+    segment = torch.cumsum(starts.long(), dim=1)                        # word number of each char
+    per_word = torch.zeros((word_ids.shape[0], word_ids.shape[1] + 1), device=word_ids.device)
+    per_word.scatter_add_(1, segment, (draws & starts).float())
+    drop = known & (per_word.gather(1, segment) > 0)
+    return word_ids.masked_fill(drop, WORD_UNK)

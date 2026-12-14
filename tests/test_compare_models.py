@@ -94,3 +94,25 @@ def test_comparison_table_itself_filters_protocol():
     rows = [{**old, "split": "dev"}, {**result("m1_f1_2026-12-13_new", "M1", 0.12), "split": "dev"}]
     assert [r["run_name"] for r in comparison_table(rows)] == ["m1_f1_2026-12-13_new"]
     assert len(comparison_table(rows, include_other_protocols=True)) == 2
+
+
+def test_test_like_and_matched_scores_are_added_as_columns(tmp_path):
+    from scripts.compare_models import add_view_scores, comparison_table, write_tables
+
+    rows = [dict(result("m3_f3f4_2026-12-12_full-paired", "M3", 0.10), split="dev"),
+            dict(result("m2_f3_2026-12-12_full-paired", "M2", 0.11), split="dev")]
+    table = comparison_table(rows)
+    scores = {"runs": [
+        {"run_name": "m3_f3f4_2026-12-12_full-paired", "input": "paired (Franco_clean)",
+         "test_like": {"cer": 0.08}, "matched_structure": {"cer": 0.05}},
+        {"run_name": "m2_f3_2026-12-12_full-paired", "input": "raw input",
+         "test_like": {"cer": 0.09}, "matched_structure": {"cer": 0.06}}]}
+    path = tmp_path / "scores.json"
+    path.write_text(json.dumps(scores), encoding="utf-8")
+    assert add_view_scores(table, path) == 1                            # raw-input scores are ignored
+    m3 = next(r for r in table if r["model"] == "M3")
+    assert m3["matched_cer"] == 0.05 and "matched_cer" not in next(r for r in table if r["model"] == "M2")
+    write_tables(table, tmp_path / "out")
+    md = (tmp_path / "out" / "comparison.md").read_text(encoding="utf-8")
+    assert "matched_cer" in md and "0.0500" in md
+    assert add_view_scores(table, tmp_path / "missing.json") == 0

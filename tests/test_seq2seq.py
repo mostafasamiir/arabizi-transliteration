@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 from functools import partial
+from pathlib import Path
 
 import pytest
 
@@ -209,3 +210,266 @@ def test_m3_with_f5_char2word_trains_and_roundtrips(data_dir, tmp_path):
     restored = Seq2SeqAttention.load(tmp_path / "f5")
     assert restored.use_char2word
     assert restored.predict(["ana bet"], decode="greedy") == model.predict(["ana bet"], decode="greedy")
+
+
+# ---------------------------------------------------------------------------
+# beam stopping: "k_finished" (team default) vs "bounded" (M3.1 study)
+# ---------------------------------------------------------------------------
+
+A, B = 3, 4
+
+
+def history_step(logp: dict, vocab: int = 5, default=None):
+    """step() whose scores depend on the WHOLE prefix; the state is the prefix tensor [N, t]."""
+    default = default or {EOS: -0.01}
+
+    def step(tokens, state):
+        prefix = torch.cat([state, tokens.unsqueeze(1)], dim=1)
+        rows = []
+        for p in prefix.tolist():
+            key = tuple(t for t in p if t != SOS)
+            row = torch.full((vocab,), -20.0)
+            for tok, lp in logp.get(key, default).items():
+                row[tok] = lp
+            row[SOS] = -math.inf
+            rows.append(row)
+        return torch.stack(rows), prefix
+    return step
+
+
+def prefix_reorder(state, index):
+    return state.index_select(0, index)
+
+
+# Two weak paths end early ("a"+eos, "b"+eos, plus eos at once); "aa"+eos stays alive and is far better.
+EARLY = {(): {A: -0.1, B: -0.2, EOS: -3.0},
+         (A,): {A: -0.05, EOS: -2.0, B: -5.0},
+         (B,): {EOS: -2.0, A: -3.0, B: -3.0},
+         (A, A): {EOS: -0.05, A: -6.0}}
+
+
+def run_early(stop, k=2, stats=None, n_best=None):
+    return beam_search(history_step(EARLY), torch.zeros((1, 0), dtype=torch.long), prefix_reorder,
+                       max_lengths=[6], sos_id=SOS, eos_id=EOS, beam_size=k, alpha=0.6, stop=stop,
+                       stats=stats, n_best=n_best)
+
+
+def test_k_finished_stops_early_and_bounded_finds_the_stronger_live_path():
+    stats_k, stats_b = [], []
+    assert run_early("k_finished", stats=stats_k) == [[A]]
+    assert stats_k[0]["reason"] == "k_finished" and stats_k[0]["could_improve"] is True
+    assert run_early("bounded", stats=stats_b) == [[A, A]]
+    assert stats_b[0]["reason"] == "bounded" and stats_b[0]["could_improve"] is False
+    assert stats_b[0]["steps"] > stats_k[0]["steps"]
+    with pytest.raises(ValueError, match="stop"):
+        run_early("whenever")
+    with pytest.raises(ValueError, match="alpha"):
+        beam_search(history_step(EARLY), torch.zeros((1, 0), dtype=torch.long), prefix_reorder,
+                    max_lengths=[6], sos_id=SOS, eos_id=EOS, alpha=-0.5, stop="bounded")
+
+
+def test_n_best_returns_distinct_ranked_candidates_without_changing_the_search():
+    best = run_early("bounded")[0]
+    cands = run_early("bounded", n_best=3)[0]
+    assert cands[0]["ids"] == best and len(cands) == 3
+    assert len({tuple(c["ids"]) for c in cands}) == 3
+    assert [c["score"] for c in cands] == sorted((c["score"] for c in cands), reverse=True)
+    assert all(c["status"] == "eos" and c["log_prob"] <= 0 for c in cands)
+
+
+def exhaustive(logp_fn, cap, alpha, vocab_tokens):
+    """Best normalised score over every output up to the cap (same conventions as beam_search)."""
+    best = (-math.inf, None)
+    frontier = [((), 0.0)]
+    for t in range(cap + 1):
+        nxt = []
+        for prefix, s in frontier:
+            if t == cap:                                  # cap: finished as it is, length t
+                best = max(best, (s / length_penalty(t, alpha), prefix))
+                continue
+            row = logp_fn(prefix)
+            best = max(best, ((s + row[EOS]) / length_penalty(t + 1, alpha), prefix))
+            nxt.extend((prefix + (tok,), s + row[tok]) for tok in vocab_tokens)
+        frontier = nxt
+    return list(best[1])
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_bounded_unpruned_beam_equals_exhaustive_search(seed):
+    gen = torch.Generator().manual_seed(seed)
+    tokens = [EOS, A, B]
+    cap, alpha = 4, 0.6
+    table = {}
+
+    def logp_fn(prefix):
+        if prefix not in table:
+            raw = torch.randn(len(tokens), generator=gen) * 2
+            table[prefix] = dict(zip(tokens, torch.log_softmax(raw, 0).tolist()))
+        return table[prefix]
+
+    # Precompute every prefix so the step function is a fixed table.
+    exact = exhaustive(logp_fn, cap, alpha, [A, B])
+    step = history_step({p: dict(v) for p, v in table.items()})
+    found = beam_search(step, torch.zeros((1, 0), dtype=torch.long), prefix_reorder, max_lengths=[cap],
+                        sos_id=SOS, eos_id=EOS, beam_size=2 ** cap, alpha=alpha, stop="bounded")
+    assert found == [exact]
+
+
+def test_same_item_alone_or_in_a_mixed_batch_gives_the_same_output():
+    step = history_step(EARLY)
+    for stop in ("k_finished", "bounded"):
+        alone = beam_search(step, torch.zeros((1, 0), dtype=torch.long), prefix_reorder, max_lengths=[6],
+                            sos_id=SOS, eos_id=EOS, beam_size=2, stop=stop)
+        mixed = beam_search(step, torch.zeros((3, 0), dtype=torch.long), prefix_reorder,
+                            max_lengths=[2, 6, 1], sos_id=SOS, eos_id=EOS, beam_size=2, stop=stop)
+        assert mixed[1] == alone[0]
+        assert len(mixed[0]) <= 2 and len(mixed[2]) <= 1
+
+
+def test_m3_bounded_beam_runs_and_is_batch_independent(data_dir):
+    franco, arabic, words = vocabs(data_dir)
+    torch.manual_seed(0)
+    config = {"model": M3_MODEL, "evaluation": {"beam_size": 3, "beam_stop": "bounded"}}
+    model = Seq2SeqAttention(franco, arabic, config, word_vocab=words)
+    assert model.beam_stop == "bounded"
+    alone = model.decode_chunks(["ana bet"])
+    stats = []
+    batch = model.decode_chunks(["enta kbir w da", "ana bet", "w"], stats=stats)
+    assert batch[1] == alone[0] and len(stats) == 3 and all(s["reason"] for s in stats)
+    cands = model.decode_chunks(["ana bet"], n_best=3)[0]
+    assert cands and cands[0]["text"] == alone[0]
+    done = model.predict_chunks(["ana bet\n\nw da"], with_stats=True, n_best=2)
+    assert len(done["outputs"][0]) == len(done["plans"][0].chunks) == len(done["stats"][0])
+    with pytest.raises(ValueError, match="beam_stop"):
+        Seq2SeqAttention(franco, arabic, {"model": M3_MODEL, "evaluation": {"beam_stop": "x"}}, word_vocab=words)
+
+
+def test_word_dropout_shares_one_draw_per_word_and_only_in_training(data_dir):
+    from src.features.word_features import WORD_UNK
+    from src.models.seq2seq_attention import drop_words
+
+    ids = torch.tensor([[5, 5, 5, 2, 7, 7, 2, 5, 5, 0, 0]])
+    gen = torch.Generator().manual_seed(1)
+    seen = set()
+    for _ in range(200):
+        out = drop_words(ids, 0.5, generator=gen)[0].tolist()
+        words = [tuple(out[0:3]), tuple(out[4:6]), tuple(out[7:9])]
+        assert all(len(set(w)) == 1 for w in words)                     # a word is dropped as a whole
+        assert out[3] == out[6] == 2 and out[9:] == [0, 0]                # spaces and padding kept
+        seen.add(tuple(w[0] == WORD_UNK for w in words))
+    assert len(seen) > 4                                                 # the two "5" words are independent
+
+    franco, arabic, words_vocab = vocabs(data_dir)
+    model = Seq2SeqAttention(franco, arabic, {"model": {**M3_MODEL, "word_dropout": 0.5}}, word_vocab=words_vocab)
+    ds = ChunkDataset(data_dir, "train", franco, arabic, ctc=False)
+    batch = collate_chunks([ds[i] for i in range(4)], franco, arabic, ctc=False)
+    assert torch.isfinite(model.training_step(batch))
+    model.eval()
+    assert model.predict(["ana bet"], decode="greedy") == model.predict(["ana bet"], decode="greedy")
+    with pytest.raises(ValueError, match="word_dropout"):
+        Seq2SeqAttention(franco, arabic, {"model": {**M3_MODEL, "word_dropout": 1.0}}, word_vocab=words_vocab)
+
+
+# ---------------------------------------------------------------------------
+# evaluation paths, decoding study and probes (CER plan, December 14)
+# ---------------------------------------------------------------------------
+
+def saved_m3(data_dir, folder, evaluation=None):
+    franco, arabic, words = vocabs(data_dir)
+    torch.manual_seed(0)
+    config = {"model": dict(M3_MODEL), "evaluation": evaluation or {"decode": "beam", "beam_size": 3}}
+    model = Seq2SeqAttention(franco, arabic, config, word_vocab=words)
+    model.save(folder)
+    return folder
+
+
+def test_evaluate_and_submission_paths_give_identical_outputs(data_dir, tmp_path):
+    from scripts.evaluate import _predict, assemble_results
+    from src.inference.predictor import Predictor
+
+    folder = saved_m3(data_dir, tmp_path / "m3")
+    rows = ["ana bet\n\nenta kbir", "W da 3", "bet  kbir?"]
+    used = {}
+    via_evaluate = _predict("M3", folder, {}, rows, 2, used=used)
+    via_predictor = Predictor.load(folder, device="cpu").predict(rows, batch_size=2)
+    assert via_evaluate == via_predictor
+    assert used == {"method": "beam", "beam_size": 3, "length_penalty": 0.6, "beam_stop": "k_finished"}
+    _, table = assemble_results([1, 2, 3], rows, ["x", "y", "z"], via_evaluate)
+    assert table["Predicted"] == via_predictor                         # P6 formatting is idempotent
+
+
+def test_evaluate_decoder_flags_are_applied_and_recorded(data_dir, tmp_path, monkeypatch):
+    import pyarrow.parquet as pq
+    import scripts.evaluate as ev
+
+    folder = saved_m3(data_dir, tmp_path / "m3")
+    (data_dir / "splits" / "dev_small_ids.txt").write_text("101\n102\n103\n", encoding="utf-8")
+    monkeypatch.setattr(ev, "ROOT", tmp_path)                           # results go to tmp_path/experiments
+    monkeypatch.setattr(ev, "_cuda_available", lambda: False)           # same result on a GPU machine (Kaggle)
+    common = ["--config", str(folder / "config.yaml"), "--checkpoint", str(folder), "--data-dir", str(data_dir),
+              "--split", "dev_small", "--owner", "Member 3", "--model", "M3", "--features", "f3f4",
+              "--train-data", "tune", "--train-steps", "0", "--train-time-min", "0"]
+    assert ev.main([*common, "--run-name", "m3_f3f4_2026-12-14_bounded", "--beam-size", "2",
+                    "--length-penalty", "0.8", "--beam-stop", "bounded"]) == 0
+    out = tmp_path / "experiments" / "results" / "dev_small"
+    meta = json.loads((out / "m3_f3f4_2026-12-14_bounded.json").read_text(encoding="utf-8"))
+    assert meta["decoding"] == {"method": "beam", "beam_size": 2, "length_penalty": 0.8, "beam_stop": "bounded"}
+    assert meta["dev_input"] == "Franco_clean" and meta["inference_device"] == "cpu"
+    assert meta["char_errors"] / meta["reference_characters"] == pytest.approx(meta["dev_cer"])
+    assert meta["inference_seconds"] >= 0 and meta["peak_gpu_mb"] is None
+    assert ev.main([*common, "--run-name", "m3_f3f4_2026-12-14_greedy", "--decode", "greedy"]) == 0
+    meta = json.loads((out / "m3_f3f4_2026-12-14_greedy.json").read_text(encoding="utf-8"))
+    assert meta["decoding"] == {"method": "greedy"}
+    assert pq.read_table(out / "m3_f3f4_2026-12-14_greedy_predictions.parquet").num_rows == 3
+    assert yaml_unchanged(folder)
+    for wrong in (["--decode", "prefix_beam"], ["--beam-width", "4"], ["--beam-top-k", "16"]):
+        with pytest.raises(ValueError, match="only available for M2"):       # M2 CTC flags refused for M3
+            ev.main([*common, "--run-name", "m3_f3f4_2026-12-14_wrong", *wrong])
+    with pytest.raises(ValueError, match="must be positive"):
+        ev.main([*common, "--run-name", "m3_f3f4_2026-12-14_wrong", "--beam-size", "0"])
+
+
+def test_evaluate_refuses_seq2seq_flags_for_m2():
+    from scripts.evaluate import _predict
+    for decoder in ({"decode": "beam"}, {"beam_size": 5}, {"length_penalty": 0.6}, {"beam_stop": "bounded"}):
+        with pytest.raises(ValueError, match="M2 decodes with CTC"):        # raised before any loading
+            _predict("M2", Path("unused"), {}, ["x"], 1, decoder)
+
+
+def yaml_unchanged(folder):
+    import yaml
+    cfg = yaml.safe_load((folder / "config.yaml").read_text(encoding="utf-8"))
+    return cfg["evaluation"] == {"decode": "beam", "beam_size": 3}      # flags never edit the checkpoint
+
+
+def test_decode_study_runs_on_a_tiny_split(data_dir, tmp_path):
+    from scripts.m3_decode_study import main, mbr_pick, parse_setting
+
+    folder = saved_m3(data_dir, tmp_path / "m3")
+    out = tmp_path / "study"
+    assert main(["--checkpoint", str(folder), "--data-dir", str(data_dir), "--split", "dev_small",
+                 "--settings", "greedy", "beam:2:0.6:bounded", "--candidates", "3", "--bootstrap", "50",
+                 "--device", "cpu", "--out-dir", str(out)]) == 0
+    summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    names = [s["setting"] for s in summary["settings"]]
+    assert names[0] == "beam5_a0.6_k_finished"                          # control added and run first
+    assert set(names) == {"beam5_a0.6_k_finished", "greedy", "beam2_a0.6_bounded", "mbr_rerank"}
+    control = summary["settings"][0]
+    assert control["insertions"] + control["deletions"] + control["substitutions"] == control["char_errors"]
+    assert summary["candidates"]["oracle_cer"] <= control["cer"] + 1e-12
+    assert summary["joins"]["rows"] + summary["joins"]["skipped"] == 3
+    assert (out / "candidates.parquet").is_file() and (out / "summary.md").is_file()
+    assert all("vs_control" in s for s in summary["settings"][1:])
+    with pytest.raises(ValueError):
+        parse_setting("beam:5:0.6")
+    assert mbr_pick([]) == ""
+
+
+def test_probe_checks_are_rule_based():
+    from scripts.probe_cases import check
+
+    ok = check("el se3r 1,250,000\n\nw 50%", "السعر ١،٢٥٠،٠٠٠\n\nو ٥٠٪", "numbers", ("٥٠٪",))
+    assert all(v is True for v in ok.values())
+    bad = check("el se3r 1,250,000\n\nw 50%", "السعر 1250\nو", "numbers", ("٥٠٪",))
+    assert not bad["same_line_count"] and not bad["no_ascii_digits"] and not bad["number_values_kept"]
+    assert bad["contains ٥٠٪"] is False

@@ -85,29 +85,83 @@ def _read_dev(data_dir: Path, split: str) -> tuple[list[int], list[str], list[st
     return ids, franco, references
 
 
+# Decoder flags. None everywhere means "the model's own default": greedy CTC for
+# M2, the checkpoint's config.yaml for M3/M4 (beam 5, length penalty 0.6,
+# INTERFACES §7.1). A flag only changes the loaded model in memory, never the
+# checkpoint folder, and the results JSON records what really ran ("decoding").
+DECODER_FLAGS = ("decode", "beam_size", "length_penalty", "beam_stop", "beam_width", "beam_top_k")
+M2_ONLY = ("beam_width", "beam_top_k")                       # CTC prefix beam (Member 2)
+SEQ2SEQ_ONLY = ("beam_size", "length_penalty", "beam_stop")  # M3/M4 beam search
+
+
+def _flag(key: str) -> str:
+    return "--" + key.replace("_", "-")
+
+
+def apply_decoder(model, overrides: dict | None) -> dict:
+    """Set decoder overrides on a loaded M3/M4 model; return the settings it will really use.
+
+    ``beam_stop`` exists only for M3. Returns e.g. ``{"method": "greedy"}`` or
+    ``{"method": "beam", "beam_size": 5, "length_penalty": 0.6, "beam_stop": "bounded"}``.
+    """
+    overrides = {k: v for k, v in (overrides or {}).items() if v is not None}
+    attrs = {"decode": "decode_mode", "beam_size": "beam_size", "length_penalty": "length_penalty",
+             "beam_stop": "beam_stop"}
+    for key, value in overrides.items():
+        attr = attrs[key]
+        if not hasattr(model, attr):
+            raise ValueError(f"{_flag(key)} is not supported by {type(model).__name__}")
+        setattr(model, attr, value)
+    if not hasattr(model, "decode_mode"):
+        return {"method": "model default"}
+    used = {"method": model.decode_mode}
+    if model.decode_mode == "beam":
+        used.update(beam_size=int(getattr(model, "beam_size", 5)),
+                    length_penalty=float(getattr(model, "length_penalty", 0.6)),
+                    beam_stop=getattr(model, "beam_stop", "k_finished"))
+    return used
+
+
 def _predict(model_name: str, checkpoint: Path, config: dict, rows: list[str], batch_size: int,
-             *, decode: str = "greedy", beam_width: int = 4,
-             beam_top_k: int | None = None,
+             decoder: dict | None = None, used: dict | None = None, *,
              return_timing: bool = False) -> list[str] | tuple[list[str], float]:
+    """Predict ``rows`` with decoder overrides (keys of ``DECODER_FLAGS``).
+
+    ``used`` (a dict, if given) receives the decoder settings really used. With
+    ``return_timing`` the prediction seconds (model loading excluded) are returned too.
+    """
+    used = {} if used is None else used
+    flags = {k: v for k, v in (decoder or {}).items() if v is not None}
+    decode = flags.pop("decode", None)
     if model_name.lower() == "m2":
+        wrong = [k for k in SEQ2SEQ_ONLY if k in flags]
+        if wrong or decode == "beam":
+            raise ValueError(f"M2 decodes with CTC ('greedy' or 'prefix_beam'); "
+                             f"{', '.join(map(_flag, wrong)) or '--decode beam'} does not apply")
         from src.models.bilstm_ctc import BiLSTMCTC
         model = BiLSTMCTC.load(checkpoint, map_location="cuda" if _cuda_available() else "cpu")
         start = time.perf_counter()
-        if decode == "greedy":
+        if decode in (None, "greedy"):
+            used.update(method="greedy")
             predictions = model.predict(rows, batch_size=batch_size)
-        elif decode == "prefix_beam":
-            predictions = model.predict(rows, batch_size=batch_size, decode=decode,
-                                       beam_width=beam_width, token_top_k=beam_top_k)
         else:
-            raise ValueError("M2 decode must be 'greedy' or 'prefix_beam'")
+            width, top_k = flags.get("beam_width", 4), flags.get("beam_top_k")
+            used.update(method="ctc_prefix_beam", beam_width=width, top_nonblank_per_frame=top_k)
+            predictions = model.predict(rows, batch_size=batch_size, decode=decode,
+                                        beam_width=width, token_top_k=top_k)
         elapsed = time.perf_counter() - start
         return (predictions, elapsed) if return_timing else predictions
+    wrong = [k for k in M2_ONLY if k in flags]
+    if wrong or decode == "prefix_beam":
+        raise ValueError(f"CTC prefix beam decoding is only available for M2 "
+                         f"({', '.join(map(_flag, wrong)) or '--decode prefix_beam'})")
+    overrides = {"decode": decode, **flags}
     if model_name.lower() == "m3":
-        if decode != "greedy":
-            raise ValueError("CTC prefix beam decoding is only available for M2")
-        # Decoding follows the checkpoint's evaluation settings (beam 5, length penalty 0.6).
+        # Decoding follows the checkpoint's evaluation settings (beam 5, length penalty 0.6)
+        # unless a decoder flag overrides them for this run.
         from src.models.seq2seq_attention import Seq2SeqAttention
         model = Seq2SeqAttention.load(checkpoint, map_location="cuda" if _cuda_available() else "cpu")
+        used.update(apply_decoder(model, overrides))
         start = time.perf_counter()
         predictions = model.predict(rows, batch_size=batch_size)
         elapsed = time.perf_counter() - start
@@ -121,8 +175,7 @@ def _predict(model_name: str, checkpoint: Path, config: dict, rows: list[str], b
     predictor = Predictor.load(checkpoint, config=config)
     if not hasattr(predictor, "predict"):
         raise RuntimeError("loaded shared Predictor has no predict(rows) API")
-    if decode != "greedy":
-        raise ValueError("CTC prefix beam decoding is only available for M2")
+    used.update(apply_decoder(predictor.model, overrides))
     start = time.perf_counter()
     predictions = predictor.predict(rows, batch_size=batch_size)
     elapsed = time.perf_counter() - start
@@ -152,11 +205,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--train-time-min", type=float, required=True)
     parser.add_argument("--notes", default="")
     parser.add_argument("--batch-size", type=int, default=64)
-    parser.add_argument("--decode", choices=("greedy", "prefix_beam"), default="greedy",
-                        help="M2 CTC decoder; greedy remains the default")
-    parser.add_argument("--beam-width", type=int, default=4)
-    parser.add_argument("--beam-top-k", type=int, default=None,
-                        help="optional top nonblank labels per frame; blank is always included")
+    # Decoder overrides; default: the model's own (M2 greedy CTC, M3/M4 the checkpoint's config.yaml).
+    parser.add_argument("--decode", choices=("greedy", "beam", "prefix_beam"),
+                        help="greedy (any model); beam (M3/M4); prefix_beam (M2 CTC)")
+    parser.add_argument("--beam-width", type=int, help="M2 prefix beam width (default 4)")
+    parser.add_argument("--beam-top-k", type=int,
+                        help="M2: optional top nonblank labels per frame; blank is always included")
+    parser.add_argument("--beam-size", type=int, help="M3/M4 beam size")
+    parser.add_argument("--length-penalty", type=float, help="M3/M4 GNMT length penalty alpha")
+    parser.add_argument("--beam-stop", choices=("k_finished", "bounded"), help="M3 only")
     return parser
 
 
@@ -166,16 +223,24 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError("run name must be lowercase <model>_<features>_YYYY-MM-DD_<tag>")
     if args.train_steps < 0 or args.train_time_min < 0 or args.batch_size < 1:
         raise ValueError("training steps/time must be nonnegative and batch size positive")
+    if any(v is not None and v < 1 for v in (args.beam_width, args.beam_top_k, args.beam_size)):
+        raise ValueError("beam width, beam top-k and beam size must be positive")
     config = yaml.safe_load(args.config.read_text(encoding="utf-8")) or {}
     root = args.data_dir or Path(config.get("data_dir", "data"))
     data_dir = root if root.is_absolute() else ROOT / root
     ids, franco, references = _read_dev(data_dir, args.split)
-    if args.beam_width < 1 or (args.beam_top_k is not None and args.beam_top_k < 1):
-        raise ValueError("beam width and optional beam top-k must be positive")
-    predictions, inference_seconds = _predict(
-        args.model, args.checkpoint, config, franco, args.batch_size,
-        decode=args.decode, beam_width=args.beam_width, beam_top_k=args.beam_top_k,
-        return_timing=True)
+    decoder = {k: getattr(args, k) for k in DECODER_FLAGS}
+    used: dict = {}
+    device = "cuda" if _cuda_available() else "cpu"
+    if device == "cuda":
+        import torch
+        torch.cuda.reset_peak_memory_stats()
+    predictions, inference_seconds = _predict(args.model, args.checkpoint, config, franco, args.batch_size,
+                                              decoder, used, return_timing=True)
+    peak_mb = None
+    if device == "cuda":
+        import torch
+        peak_mb = round(torch.cuda.max_memory_allocated() / 2 ** 20, 1)
     metrics, table_data = assemble_results(ids, franco, references, predictions)
 
     try:
@@ -188,13 +253,6 @@ def main(argv: list[str] | None = None) -> int:
         results_dir = results_dir / "dev_small"
     results_dir.mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.Table.from_pydict(table_data), results_dir / f"{args.run_name}_predictions.parquet")
-    if args.model == "M2":
-        decoding = ({"method": "greedy"} if args.decode == "greedy" else {
-            "method": "ctc_prefix_beam", "beam_width": args.beam_width,
-            "top_nonblank_per_frame": args.beam_top_k})
-    else:
-        decoding = {"method": "checkpoint_config",
-                    "settings": config.get("evaluation") or {}}
     metadata = {
         "run_name": args.run_name,
         "owner": args.owner,
@@ -203,11 +261,15 @@ def main(argv: list[str] | None = None) -> int:
         "train_data": args.train_data,
         "train_steps": args.train_steps,
         "dev_input": "Franco_clean",                 # INTERFACES §8.1 dev input protocol
-        "decoding": decoding,
-        "inference_seconds": inference_seconds,
+        "decoding": used,                            # what decoding really ran with
+        "inference_seconds": inference_seconds,      # prediction only, model loading excluded
+        "inference_device": device,
+        "inference_batch_size": args.batch_size,
+        "peak_gpu_mb": peak_mb,
         "dev_cer": metrics["cer"],
         "dev_wer": metrics["wer"],
         "dev_exact_match": metrics["exact_match"],
+        # numerators and denominators, so CERs can be summed or compared exactly
         "char_errors": metrics["char_errors"],
         "reference_characters": metrics["reference_characters"],
         "word_errors": metrics["word_errors"],
@@ -222,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
         metadata["notes"] = f"{args.split} diagnostic; not an official full-dev result. {args.notes}".strip()
     (results_dir / f"{args.run_name}.json").write_text(
         json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({"split": args.split, "rows": len(ids),
+    print(json.dumps({"split": args.split, "rows": len(ids), "decoding": used,
                       "inference_seconds": inference_seconds, **metrics},
                      ensure_ascii=False, indent=2))
     return 0
