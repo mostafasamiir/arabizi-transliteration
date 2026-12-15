@@ -30,14 +30,17 @@ load(folder). M1 has no training step; fit() builds its lookup tables.
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Dict, Iterable, List, Sequence, Tuple
 
+import numpy as np
 import yaml
 
 from src.features.char_ngrams import PUNCT_MAP, CharNgramMapper
+from src.models.word_lm import START, WordLM
 from src.preprocessing.cleaner import clean_franco, to_arabic_digits
 
 # A token = leading punctuation + core + trailing punctuation. \w covers Latin
@@ -66,6 +69,7 @@ _NUMBER = re.compile(r"^\d+(?:[.,:/-]\d+)*%?$")
 # contain a Latin letter.
 _HYPHEN = re.compile(r"(?<=[A-Za-z0-9'])-(?=[A-Za-z0-9'])")
 HYPHEN_MODES = ("keep", "split", "auto")
+WORD_LM_FILE = "word_lm.npz"      # word bigram model next to weights.json (word_lm)
 _ARABIC_WORD = re.compile(r"^[ء-يً-ْ]+$")
 
 
@@ -421,6 +425,19 @@ class NgramBaseline:
         self.hyphens = config.get("output", {}).get("hyphens", "keep")
         if self.hyphens not in HYPHEN_MODES:
             raise ValueError(f"output.hyphens must be one of {HYPHEN_MODES}, got {self.hyphens!r}")
+        # Sentence-level spelling choice (word_lm): for a dictionary word with
+        # more than one common Arabic spelling, the spellings in
+        # self.alternatives compete, scored by their share in training plus
+        # weight x a word bigram model (src/models/word_lm.py), decoded with
+        # Viterbi per line. Without the section, predict() is unchanged.
+        w_cfg = config.get("word_lm") or {}
+        self.lm_weight = float(w_cfg.get("weight", 0.0))
+        self.lm_smoothing = float(w_cfg.get("smoothing", 100.0))
+        self.alt_min_share = float(w_cfg.get("min_share", 0.05))
+        self.alt_max = int(w_cfg.get("max_alternatives", 5))
+        self.lm_min_pair_count = int(w_cfg.get("min_pair_count", 2))
+        self.alternatives: Dict[str, list] = {}   # franco word -> [[arabic, share], ...], best first
+        self.word_lm: "WordLM | None" = None
 
     # ------------------------------------------------------------------ fit
 
@@ -492,6 +509,9 @@ class NgramBaseline:
                     and _ARABIC_WORD.match(a)):
                 ngram_pairs.append((f, a, n))
 
+        if self.uses_word_lm:
+            self.alternatives = self.alternatives_from(by_franco)
+
         self.context_rules = {}
         if self.use_context:
             if context_chunks is None:
@@ -513,6 +533,67 @@ class NgramBaseline:
         }
 
     # -------------------------------------------------------------- predict
+
+    @property
+    def uses_word_lm(self) -> bool:
+        """True when the config asks for the sentence-level spelling choice (word_lm.weight > 0)."""
+        return self.lm_weight > 0
+
+    def alternatives_from(self, by_franco: "Dict[str, Counter]") -> Dict[str, list]:
+        """Dictionary words with at least two spellings of share >= min_share: [[arabic, share], ...]."""
+        out = {}
+        for f, options in by_franco.items():
+            if f not in self.dictionary:
+                continue
+            total = sum(options.values())
+            top = [[a, n / total] for a, n in options.most_common(self.alt_max) if n / total >= self.alt_min_share]
+            if len(top) > 1:
+                out[f] = top
+        return out
+
+    def fit_word_lm(self, answer_lines: Iterable[str]) -> dict:
+        """Learn the word bigram model from Arabic answer lines (training rows only)."""
+        lines = ([w for w in (split_target_token(t)[1] for t in line.split()) if w] for line in answer_lines)
+        self.word_lm = WordLM.build(lines, min_pair_count=self.lm_min_pair_count)
+        return {"lm_words": self.word_lm.total, "lm_vocab": self.word_lm.vocab,
+                "lm_pairs": len(self.word_lm.pair_keys), "alternatives": len(self.alternatives)}
+
+    def _options(self, keys: Sequence[str], k: int, token: str, out: str) -> list:
+        """
+        Competing spellings for token k: [(surface, log score)], M1's own choice
+        first. Its score is never below the top spelling's, so with no bigram
+        model it always wins (and predict() is unchanged).
+        """
+        key = keys[k]
+        alts = self.alternatives.get(key)
+        if not alts or _NUMBER.match(key) or len(self.hyphen_parts(token)) > 1:
+            return [(out, 0.0)]
+        lead, _, trail = split_token(token)
+        built = [(map_punct(lead) + a + self._trail(a, trail), share) for a, share in alts]
+        mine = [share for surface, share in built if surface == out]
+        if not mine:          # a number, digit word or F1 guess: nothing to choose
+            return [(out, 0.0)]
+        best = max(mine[0], built[0][1])
+        return [(out, math.log(best) + 1e-9)] + [(s, math.log(p)) for s, p in built if s != out]
+
+    def _viterbi(self, slots: List[list]) -> List[str]:
+        """Best word sequence through the options of each slot (ties go to M1's own choice)."""
+        if not slots:
+            return []
+        keys = [[split_target_token(s)[1] for s, _ in opts] for opts in slots]
+        scores = np.array([e for _, e in slots[0]]) + self.lm_weight * self.word_lm.logp([START], keys[0], self.lm_smoothing)[0]
+        back = []
+        for t in range(1, len(slots)):
+            trans = scores[:, None] + self.lm_weight * self.word_lm.logp(keys[t - 1], keys[t], self.lm_smoothing)
+            arg = trans.argmax(axis=0)                       # first maximum = lowest index
+            scores = trans[arg, np.arange(len(slots[t]))] + np.array([e for _, e in slots[t]])
+            back.append(arg)
+        j = int(scores.argmax())
+        path = [j]
+        for arg in reversed(back):
+            j = int(arg[j])
+            path.append(j)
+        return [slots[t][i][0] for t, i in enumerate(reversed(path))]
 
     def _line_keys(self, tokens: Sequence[str]) -> List[str]:
         """Dictionary keys of a line's tokens (computed once per line)."""
@@ -833,7 +914,9 @@ class NgramBaseline:
             for line in clean_franco(row).split("\n"):
                 words = []
                 tokens = line.split(" ") if line else []
-                need_keys = (self.context_rules and self.use_context) or (self.digit_words and self.use_digit_words)
+                choose = self.uses_word_lm and self.word_lm is not None
+                need_keys = (choose or (self.context_rules and self.use_context)
+                             or (self.digit_words and self.use_digit_words))
                 keys = self._line_keys(tokens) if need_keys else None
                 prefix = ""
                 for k, token in enumerate(tokens):
@@ -847,11 +930,15 @@ class NgramBaseline:
                         out = self._in_context(keys, k, token, out)
                     if self.digit_words and self.use_digit_words:
                         out = self._digit_word(keys, k, token, out)
+                    options = self._options(keys, k, token, out) if choose else [(out, 0.0)]
                     if prefix:
-                        out = self._attach(prefix, out)
+                        options = [(self._attach(prefix, s), e) for s, e in options]
                         prefix = ""
-                    words.append(out)
-                lines.append(self.join_words(words))
+                    words.append(options)
+                if choose and any(len(o) > 1 for o in words):
+                    lines.append(self.join_words(self._viterbi(words)))
+                else:
+                    lines.append(self.join_words([o[0][0] for o in words]))
             out_rows.append(to_arabic_digits("\n".join(lines)))
         return out_rows
 
@@ -887,6 +974,10 @@ class NgramBaseline:
         weights = {"dictionary": self.dictionary, "char_ngrams": self.mapper.to_dict(),
                    "attach_words": self.attach_words, "context_rules": self.context_rules,
                    "digit_words": self.digit_words, "number_followers": sorted(self.number_followers)}
+        if self.alternatives:
+            weights["alternatives"] = self.alternatives
+        if self.word_lm is not None:
+            self.word_lm.save(folder / WORD_LM_FILE)
         (folder / "weights.json").write_text(json.dumps(weights, ensure_ascii=False), encoding="utf-8")
         (folder / "config.yaml").write_text(
             yaml.safe_dump(self.config, allow_unicode=True, sort_keys=False), encoding="utf-8")
@@ -903,4 +994,9 @@ class NgramBaseline:
         model.digit_words = weights.get("digit_words", {})
         model.number_followers = set(weights.get("number_followers", []))
         model.mapper = CharNgramMapper.from_dict(weights["char_ngrams"])
+        model.alternatives = weights.get("alternatives", {})
+        if model.uses_word_lm:
+            if not (folder / WORD_LM_FILE).is_file():
+                raise FileNotFoundError(f"{folder}: config has word_lm but {WORD_LM_FILE} is missing")
+            model.word_lm = WordLM.load(folder / WORD_LM_FILE)
         return model

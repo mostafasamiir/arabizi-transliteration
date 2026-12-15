@@ -5,6 +5,8 @@ It made 547,049 errors over 5,740,989 characters, 180,627 errors over 979,201
 words, and matched three whole documents exactly. The comparison used saved
 outputs and no retraining. It is frozen as the new comparison control,
 **m1234_weighted_v1**, replacing M124 for future experiments (see below).
+The same rule with the [word_lm M1](m1_word_lm.md) is the current control,
+**m1234_weighted_wordlm_v1** at 9.4871%.
 
 | Candidate | Global CER | WER | Test-like CER | Matched CER | Untouched CER |
 |---|---:|---:|---:|---:|---:|
@@ -55,6 +57,21 @@ differs. It changes no files. Unlike the screen, a row where no model keeps
 the layout is recovered with a warning instead of stopping. That never
 happens on dev, so the result is unchanged. Use a separate output directory
 for new candidates and compare them against this control.
+
+## Frozen control: m1234_weighted_wordlm_v1
+
+[This manifest](../experiments/ensemble_m1234_wordlm_control.json) keeps the
+rule, weights, guard and the M2, M3 and M4 inputs, and replaces only M1 with
+`m1_f1_2026-12-15_wordlm`, which picks spellings with a word bigram model
+([docs](m1_word_lm.md)). M1 alone drops from 10.80% to 10.61% on full dev.
+
+| Control | Global CER | WER | Test-like CER | Matched CER | Untouched CER | Char errors |
+|---|---:|---:|---:|---:|---:|---:|
+| m1234_weighted_v1 | 9.5288% | 18.4464% | 7.039% | 4.208% | 7.950% | 547,049 |
+| **m1234_weighted_wordlm_v1** | **9.4871%** | **18.2921%** | **6.999%** | **4.168%** | **7.912%** | **544,656** |
+
+`python scripts/verify_ensemble_control.py` checks this control; pass
+`--control experiments/ensemble_m1234_control.json` for the previous one.
 
 ## Reproduction
 

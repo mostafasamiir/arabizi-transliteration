@@ -28,6 +28,8 @@ def checkpoint_key(folder, expected):
         ng = cfg.get("char_ngrams", {})
         if (ng.get("max_n"), ng.get("train_pairs")) != (6, 240000):
             raise ValueError(f"{folder}: expected M1 E7 (6, 240000)")
+        if (cfg.get("word_lm") or {}).get("weight", 0) > 0:
+            files += ("word_lm.npz",)             # sentence-level spelling choice (docs/m1_word_lm.md)
     elif expected == "bilstm_ctc" and cfg["model"].get("feature", "embedding") != "embedding":
         raise ValueError(f"{folder}: expected the F3 embedding checkpoint")
     elif expected == "seq2seq_attention":
