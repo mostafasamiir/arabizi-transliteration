@@ -16,8 +16,11 @@ them multi-line). All checks passed, and M1 took 9 seconds.
 ## Frozen M124 submission
 
 Emoji-only lines become blank under P5. Voting and CSV validation preserve their
-positions, including leading and trailing lines. Missing text on any remaining
-content line or an entirely empty prediction still fails validation.
+positions, including leading and trailing lines. A blank prediction is valid
+only when the entire cleaned source is blank and the line count matches.
+The file as a whole must still contain readable Arabic. After the header,
+both input and sample readers skip blank physical records. Blank lines inside
+quoted fields remain part of the document.
 
 Run from the repository root with the team environment. Download the three trained model folders into private storage. M1 needs `config.yaml` and `weights.json`. Both neural folders need `config.yaml`, `weights.pt`, `vocab_franco.json` and `vocab_arabic.json`. Use the exact trained runs below. The loaders check model families and key settings, but cannot certify the training run from its folder name.
 
@@ -73,7 +76,7 @@ For a rehearsal, prepare a two-column CSV containing the frozen dev IDs and `Fra
 - the header equals `--columns`
 - the same number of rows as the test file
 - the same ids, in the same order
-- no empty predictions
+- blank predictions only for sources with no content after cleaning
 - the same number of lines and positions of blank lines as the source
 - Arabic-Indic digits and the project punctuation conversions
 - the Arabic text is readable (UTF-8)

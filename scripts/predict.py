@@ -46,11 +46,13 @@ def sample_header(path, ids):
         header = next(reader, [])
         if len(header) != 2 or not all(c.strip() for c in header) or header[0] == header[1]:
             raise ValueError("Expected two distinct sample submission columns")
+        # Skip only physical blank records. A CSV record such as "," still counts.
+        records = (row for row in reader if row)
         for row_id in ids:
-            row = next(reader, [])
+            row = next(records, [])
             if len(row) != 2 or row[0] != str(row_id):
                 raise ValueError(f"Sample submission IDs/order differ at input ID {row_id}")
-        if next(reader, None) is not None:
+        if next(records, None) is not None:
             raise ValueError("Sample submission has extra rows")
     return header
 
@@ -84,14 +86,20 @@ def check_submission(path, ids, franco, columns=("ID", "Egyptian")):
     checks.append(("same number of rows as test.csv", len(body) == len(ids) == len(franco)))
     checks.append(("same IDs in the same order", out_ids == [str(i) for i in ids]))
 
-    # A source with no content after cleaning (e.g. emoji only) has a blank answer.
-    empty = [i for i, f_text, text in zip(out_ids, franco, out_text)
-             if not text.strip() and any(line_mask(layout_source(f_text)))]
-    checks.append((f"no empty predictions ({len(empty)} empty)", not empty))
-
-    # P5 keeps the original line count, including positions emptied by emoji removal.
-    wrong_lines = [i for i, f_text, a_text in zip(out_ids, franco, out_text)
-                   if line_mask(layout_source(f_text)) != line_mask(unify_line_breaks(a_text))]
+    empty, wrong_lines = [], []
+    blank_sources = 0
+    for row_id, source, text in zip(out_ids, franco, out_text):
+        expected = line_mask(layout_source(source))
+        actual = line_mask(unify_line_breaks(text))
+        if not any(actual):
+            if any(expected):
+                empty.append(row_id)
+            else:
+                blank_sources += 1
+        if expected != actual:
+            wrong_lines.append(row_id)
+    checks.append((f"empty predictions ({blank_sources} for blank cleaned sources, "
+                   f"{len(empty)} for sources with content)", not empty))
     checks.append((f"same number of lines per row and blank positions ({len(wrong_lines)} differ)", not wrong_lines))
 
     unformatted = [i for i, text in zip(out_ids, out_text) if text != to_arabic_digits(text)]

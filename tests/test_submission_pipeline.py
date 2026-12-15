@@ -163,7 +163,17 @@ def test_real_checkpoint_loaders(tmp_path, data_dir):
         from_checkpoints(folders[::-1], ["1"], ["ana"], cache=tmp_path / "cache")
 
 
-def test_review_fixes_blank_lines_ids_invisible_marks_and_empty_rows(tmp_path):
+def test_sample_skips_blank_records_but_keeps_real_rows(tmp_path):
+    path = tmp_path / "sample.csv"
+    sample = 'id,arabic\n\n007,"a\n\nb"\n\nab-2,\n\n'
+    path.write_text(sample, encoding="utf-8")
+    assert sample_header(path, ["007", "ab-2"]) == ["id", "arabic"]
+    path.write_text(sample + ",\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="extra rows"):
+        sample_header(path, ["007", "ab-2"])
+
+
+def test_review_fixes_blank_lines_ids_invisible_marks_and_empty_rows(tmp_path, capsys):
     from scripts.predict import write_submission
 
     path = tmp_path / "test.csv"
@@ -173,8 +183,12 @@ def test_review_fixes_blank_lines_ids_invisible_marks_and_empty_rows(tmp_path):
     out = tmp_path / "out.csv"
     write_submission(out, ids, ["أنا", ""])           # emoji-only source: blank answer is valid
     assert check_submission(out, ids, rows)
+    assert "1 for blank cleaned sources, 0 for sources with content" in capsys.readouterr().out
     write_submission(out, ids, ["", ""])              # a source with content still needs text
     assert not check_submission(out, ids, rows)
+    assert "1 for blank cleaned sources, 1 for sources with content" in capsys.readouterr().out
+    write_submission(out, ids, ["أنا", ""])
+    assert not check_submission(out, ids, ["ana", "😀\n😀"])
 
     source = "ana\n‏\nenta"                     # cleaning empties the invisible-mark line
     write_submission(out, ["1"], ["أنا\n\nانت"])
