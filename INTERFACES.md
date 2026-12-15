@@ -342,7 +342,7 @@ Saved to `experiments/results/<run_name>.json`:
 | Output | `submissions/<run_name>_test.csv`, UTF-8, **one record per test row**, with line breaks inside the quoted field exactly as in the input format |
 | Columns | `ID`, `Egyptian`, unless the TA announces another format |
 | Row order | Same as `test.csv` |
-| Checks before submitting | Same row count · same IDs in the same order · no empty predictions · same number of lines per row as the Franco input · no `0-9` digits in predictions (P6) · the file reopens correctly as CSV with Arabic visible |
+| Checks before submitting | Same row count · same IDs in the same order · blank predictions only for entirely blank cleaned sources · same line count and blank-line positions as the cleaned Franco input · no `0-9` digits in predictions (P6) · the file reopens correctly as CSV with Arabic visible |
 | Timing | `predict.py` is timed on the full dev split (about 6M characters) by the end of Week 11. If the test set would take more than **3 hours**, greedy decoding replaces beam search |
 | No retraining | Test day uses frozen checkpoints only |
 | Final model | The run with the lowest **full dev CER**, chosen by the team on the last day of Week 12 |

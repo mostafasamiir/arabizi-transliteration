@@ -111,7 +111,7 @@ class Batch:
     2
     """
 
-    ids: List[int] = field(default_factory=list)
+    ids: List[int | str] = field(default_factory=list)
     franco: List[str] = field(default_factory=list)
     egyptian: Optional[List[str]] = field(default_factory=list)
 
@@ -146,15 +146,18 @@ def detect_layout(header: List[str]) -> bool:
     True
     >>> detect_layout(["ID", "Franco"])
     False
-    >>> detect_layout(["id", "text"])
+    >>> detect_layout(["id", "franco"])          # the competition's testset.csv
+    False
+    >>> detect_layout(["id", "text"])  # doctest: +ELLIPSIS
     Traceback (most recent call last):
-    ValueError: Unexpected CSV header ['id', 'text'] ...
+    ValueError: Unexpected CSV header ['id', 'text']; expected ...
     """
-    # Strip spaces around names, e.g. " Franco" → "Franco".
-    cleaned = [name.strip() for name in header]
-    if cleaned == TRAIN_HEADER:
+    # Strip spaces around names (" Franco" → "Franco") and ignore letter case:
+    # the competition's testset.csv may write "id, franco".
+    cleaned = [name.strip().lower() for name in header]
+    if cleaned == [n.lower() for n in TRAIN_HEADER]:
         return True
-    if cleaned == TEST_HEADER:
+    if cleaned == [n.lower() for n in TEST_HEADER]:
         return False
     raise ValueError(
         f"Unexpected CSV header {header!r}; expected {TRAIN_HEADER} or {TEST_HEADER}"
@@ -162,7 +165,7 @@ def detect_layout(header: List[str]) -> bool:
 
 
 def parse_row(
-    row: List[str], n_fields: int, start_line: int
+    row: List[str], n_fields: int, start_line: int, numeric_id: bool = True
 ) -> "tuple[Optional[list], Optional[BadRow]]":
     """
     Validate one CSV row and turn its ID into an integer.
@@ -210,6 +213,11 @@ def parse_row(
             reason=f"expected {n_fields} fields, found {len(row)}",
             preview=",".join(row)[:PREVIEW_CHARS],
         )
+    if not numeric_id:  # competition IDs: any nonempty text, kept as written
+        if not row[0].strip():
+            return None, BadRow(line=start_line, reason="empty ID",
+                                preview=",".join(row)[:PREVIEW_CHARS])
+        return list(row), None
     try:
         row_id = int(row[0])
     except ValueError:
@@ -226,6 +234,8 @@ def read_batches(
     path: "str | Path",
     batch_size: int = BATCH_SIZE,
     bad_rows: Optional[List[BadRow]] = None,
+    *,
+    preserve_ids: bool = False,
 ) -> Iterator[Batch]:
     """
     Read a Franco CSV file and yield its valid rows in batches.
@@ -243,6 +253,8 @@ def read_batches(
     bad_rows : list, optional
         If given, every rejected row is appended to it as a BadRow, so the
         caller can report them. Blank physical lines are also recorded.
+    preserve_ids : bool
+        Keep the original spelling of numeric competition IDs, including leading zeros.
 
     Yields
     ------
@@ -274,9 +286,9 @@ def read_batches(
     # newline="": REQUIRED by the csv module so that line breaks inside quoted
     #             fields stay part of the text instead of ending the row.
     with open(path, encoding="utf-8-sig", newline="") as f:
-        reader = csv.reader(f)
+        reader = csv.reader(f, strict=preserve_ids)
 
-        header = next(reader)
+        header = next(reader, [])
         # header → ['ID', 'Franco', 'Egyptian']
         has_target = detect_layout(header)
         n_fields = 3 if has_target else 2
@@ -287,7 +299,13 @@ def read_batches(
         # spans lines 2-14 leaves line_num at 14, so the NEXT row starts at 15.
         next_row_start = reader.line_num + 1
 
-        for row in reader:
+        while True:
+            try:
+                row = next(reader)
+            except StopIteration:
+                break
+            except csv.Error as error:  # strict mode: report where, not just what
+                raise ValueError(f"Malformed CSV at line {reader.line_num}: {error}") from error
             start_line = next_row_start
             next_row_start = reader.line_num + 1
 
@@ -297,14 +315,14 @@ def read_batches(
                     bad_rows.append(BadRow(start_line, "blank line", ""))
                 continue
 
-            values, problem = parse_row(row, n_fields, start_line)
+            values, problem = parse_row(row, n_fields, start_line, numeric_id=not preserve_ids)
             if problem is not None:
                 if bad_rows is not None:
                     bad_rows.append(problem)
                 continue
 
             # values → [1, 'n2l w t7weel el ta2a\nby7sl ...', 'نقل وتحويل الطاقة\n...']
-            batch.ids.append(values[0])
+            batch.ids.append(row[0] if preserve_ids else values[0])
             batch.franco.append(values[1])
             if has_target:
                 batch.egyptian.append(values[2])
