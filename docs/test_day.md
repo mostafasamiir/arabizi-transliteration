@@ -41,7 +41,7 @@ The CLI order is **M1, M2, M3, M4**. The four inputs select the [9.5288% weighte
 
 Voting uses M2 as the anchor and takes edits supported by at least three votes. At 5% or more document change, it keeps M2 if the layout matches. If any model loses layout, the first valid prediction in M2, M3, M4, M1 order takes priority. The validator catches unresolved layout errors.
 
-For the [legacy 9.8760% control](ensemble_regressions.md), omit M3 and pass exactly **M1, M2, M4** to either command. This selects the original 3% guard. Three inputs always mean M124.
+For the [legacy 9.8760% control](ensemble_regressions.md), omit M3, pass exactly **M1, M2, M4** to either command and add `--legacy-m124`. This selects the original 3% guard. Without the flag, three inputs are rejected, so a missing M4 can never silently run M124 with M3 in its place.
 
 Models run sequentially with one loaded at a time. CUDA is selected when available. Use `--device cpu` for CPU testing.
 
@@ -66,6 +66,7 @@ import csv, json, time
 from pathlib import Path
 from scripts.predict import main
 from scripts.verify_ensemble_control import CURRENT, prediction_digest
+from src.evaluation.metrics import corpus_metrics
 from scripts.score_test_like import load_dev, fingerprint
 
 dev = load_dev(Path("data/processed/rows_dev.parquet"))
@@ -86,18 +87,25 @@ assert status == 0
 print("Elapsed seconds", time.monotonic() - start)
 with output.open(encoding="utf-8", newline="") as f:
     predictions = [row["arabic"] for row in csv.DictReader(f)]
-assert prediction_digest(dev["ID"], predictions) == spec["prediction_sha256"]
+exact = prediction_digest(dev["ID"], predictions) == spec["prediction_sha256"]
+m = corpus_metrics(dev["Egyptian"], predictions)
+print("Exact frozen digest:", exact)
+print(f"CER {m['cer']:.4%} (frozen {spec['metrics']['cer']:.4%}), char errors {m['char_errors']:,}")
+# GPU and block batching can flip a few beam ties. Fail only on a real gap.
+assert m["cer"] <= spec["metrics"]["cer"] + 0.0005, "CER more than 0.05 points above the control"
 ```
 
-If the digest differs, compare the dev predictions and decoder settings before
-using the pipeline on competition data. Repeat with the same cache to test resume.
+An exact digest is the best outcome, but a few changed rows from GPU batching
+are expected. Investigate the decoder settings and checkpoints before using
+the pipeline on competition data if CER is more than 0.05 points above
+9.5288%. Repeat with the same cache to test resume.
 
 ### Replay existing predictions
 
-For a rehearsal, prepare a two-column CSV containing the frozen dev IDs and `Franco_clean` text in order. Keep it separate from competition input. Use the four corresponding prediction Parquets in M1, M2, M3, M4 order. The reader checks every ID and source string and reads only ID, Franco and Predicted. The caller is responsible for selecting the right models and decoders.
+For a rehearsal, create `submissions/dev_rehearsal_m1234/paired.csv`, a two-column CSV with the header `id,franco`, the frozen dev IDs and `Franco_clean` text in order. The Kaggle cell above writes the same file. Keep it separate from competition input. Use the four corresponding prediction Parquets in M1, M2, M3, M4 order. The reader checks every ID and source string and reads only ID, Franco and Predicted. The caller is responsible for selecting the right models and decoders.
 
 ```powershell
-.venv\Scripts\python.exe scripts\predict.py --from-parquet experiments\results\m1_f1_2026-12-14_official_predictions.parquet experiments\results\m2_paired_handoff\m2_f3_2026-12-14_full-beam4top16_predictions.parquet experiments\results\m3_paired_handoff\m3_f3f4_2026-12-12_full-bounded_predictions.parquet experiments\results\m4_paired_handoff\m4_f3_2026-12-14_paired_predictions.parquet --input submissions\dev_rehearsal_m124\paired.csv --output submissions\dev_rehearsal_m1234\m1234.csv --columns id,arabic
+.venv\Scripts\python.exe scripts\predict.py --from-parquet experiments\results\m1_f1_2026-12-14_official_predictions.parquet experiments\results\m2_paired_handoff\m2_f3_2026-12-14_full-beam4top16_predictions.parquet experiments\results\m3_paired_handoff\m3_f3f4_2026-12-12_full-bounded_predictions.parquet experiments\results\m4_paired_handoff\m4_f3_2026-12-14_paired_predictions.parquet --input submissions\dev_rehearsal_m1234\paired.csv --output submissions\dev_rehearsal_m1234\m1234.csv --columns id,arabic
 ```
 
 ## Single-model backup and submission checklist

@@ -122,9 +122,11 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--checkpoint", type=Path, help="single model checkpoint")
     mode.add_argument("--ensemble", nargs="+", type=Path, metavar="FOLDER",
-                      help="checkpoint folders in M1 M2 M3 M4 order, or legacy M1 M2 M4")
+                      help="checkpoint folders in M1 M2 M3 M4 order (M1 M2 M4 with --legacy-m124)")
     mode.add_argument("--from-parquet", nargs="+", type=Path, metavar="FILE",
-                      help="prediction files in M1 M2 M3 M4 order, or legacy M1 M2 M4")
+                      help="prediction files in M1 M2 M3 M4 order (M1 M2 M4 with --legacy-m124)")
+    parser.add_argument("--legacy-m124", action="store_true",
+                        help="run the old 9.8760%% M124 vote; required for three inputs")
     parser.add_argument("--cache-dir", type=Path, default=ROOT / "submissions" / "cache")
     parser.add_argument("--block-rows", type=int, default=128, help="ensemble recovery block size")
     parser.add_argument("--m2-decode", choices=("prefix_beam", "greedy"),
@@ -139,9 +141,13 @@ def main(argv=None):
     parser.add_argument("--device", help="cpu or cuda (default: cuda if available)")
     args = parser.parse_args(argv)
     inputs = args.ensemble or args.from_parquet
+    if args.legacy_m124 and not inputs:
+        parser.error("--legacy-m124 needs --ensemble or --from-parquet")
     if inputs:
-        if len(inputs) not in (3, 4):
-            parser.error("Expected M1 M2 M3 M4 or legacy M1 M2 M4")
+        # The count alone must never pick the ensemble: a missing M4 file would
+        # otherwise run M124 silently with M3 in M4's place.
+        if len(inputs) != (3 if args.legacy_m124 else 4):
+            parser.error("Expected M1 M2 M3 M4, or M1 M2 M4 together with --legacy-m124")
         print("Weighted M1234 (5% guard)" if len(inputs) == 4 else "Legacy M124 (3% guard)")
     columns = [c.strip() for c in args.columns.split(",")]
     if len(columns) != 2 or not all(columns) or len(set(columns)) != 2:

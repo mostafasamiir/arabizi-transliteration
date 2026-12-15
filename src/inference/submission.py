@@ -31,8 +31,9 @@ def checkpoint_key(folder, expected):
     elif expected == "bilstm_ctc" and cfg["model"].get("feature", "embedding") != "embedding":
         raise ValueError(f"{folder}: expected the F3 embedding checkpoint")
     elif expected == "seq2seq_attention":
-        if cfg["model"].get("word_features", True) is not True or cfg["model"].get("char2word"):
-            raise ValueError(f"{folder}: expected M3 F3+F4 with word features")
+        if (cfg["model"].get("feature", "embedding") != "embedding"
+                or cfg["model"].get("word_features", True) is not True or cfg["model"].get("char2word")):
+            raise ValueError(f"{folder}: expected M3 F3+F4 (embedding, word features, no char2word)")
         files = NEURAL_FILES + ("vocab_words.json",)
     h = hashlib.sha256()
     for name in files:

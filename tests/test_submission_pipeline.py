@@ -49,7 +49,7 @@ def test_replay_and_atomic_validation(tmp_path):
     paths = [tmp_path / f"{model}.parquet" for model in ("m1", "m2", "m4")]
     output = tmp_path / "answer.csv"
     args = ["--input", str(source), "--output", str(output), "--columns", "id,arabic",
-            "--from-parquet", *map(str, paths)]
+            "--legacy-m124", "--from-parquet", *map(str, paths)]
 
     def save(pred):
         for path in paths:
@@ -147,6 +147,11 @@ def test_weighted_replay_order_guard_and_layout(tmp_path):
         assert list(csv.reader(f))[1:] == [["007", small], ["008", base], ["009", small]]
     with pytest.raises(SystemExit):
         main(args + paths[:2])
+    with pytest.raises(SystemExit):              # M1 M2 M3 without M4: never a silent M124
+        main(args + paths[:3])
+    assert main(args + paths[:3] + ["--legacy-m124"]) == 0
+    with pytest.raises(SystemExit):
+        main(args + paths + ["--legacy-m124"])
 
 
 def test_four_model_cache_and_bounded_decode(tmp_path, monkeypatch):
@@ -205,7 +210,7 @@ def test_real_checkpoint_loaders(tmp_path, data_dir):
     output = tmp_path / "solution.csv"
     args = ["--ensemble", *map(str, folders), "--input", str(source), "--sample", str(sample),
             "--output", str(output), "--cache-dir", str(tmp_path / "cache"), "--device", "cpu"]
-    assert main(args) == 0
+    assert main(args + ["--legacy-m124"]) == 0
     assert check_submission(output, *read_test(source), columns=("id", "arabic"))
     with pytest.raises(ValueError, match="expected"):
         from_checkpoints(folders[::-1], ["1"], ["ana"], cache=tmp_path / "cache")
@@ -270,3 +275,13 @@ def test_malformed_csv_reports_its_line(tmp_path):
     path.write_text('id,franco\n1,a\n2,"ana"enta\n', encoding="utf-8")
     with pytest.raises(ValueError, match="line 3"):
         read_test(path)
+
+
+def test_m3_slot_requires_f3_embedding(tmp_path):
+    from src.inference.submission import checkpoint_key
+    folder = tmp_path / "m3"
+    folder.mkdir()
+    (folder / "config.yaml").write_text(
+        "model:\n  name: seq2seq_attention\n  feature: onehot\n  word_features: true\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="M3 F3"):
+        checkpoint_key(folder, "seq2seq_attention")
