@@ -125,6 +125,14 @@ def main() -> int:
         tune_rows = {int(c.rsplit("_", 1)[0]) for c in tune_ids} if tune_ids is not None else None
         fit_stats["digit_words"] = model.fit_digit_words(
             row_line_pairs(data_dir / base["paths"]["rows_train"], tune_rows))
+    if model.uses_word_lm:
+        # Sentence-level spelling choice (docs/m1_word_lm.md): fit() kept the
+        # competing spellings; the bigram model learns from the training answers.
+        # A --tune build learns only from the rows behind its tuning chunks.
+        from scripts.add_word_lm import answer_lines
+        tune_rows = {int(c.rsplit("_", 1)[0]) for c in tune_ids} if tune_ids is not None else None
+        fit_stats["word_lm"] = model.fit_word_lm(
+            answer_lines(data_dir / base["paths"]["rows_train"], tune_rows))
     build_min = (time.time() - started) / 60
     print(f"Built in {build_min:.1f} min: {fit_stats}")
 
