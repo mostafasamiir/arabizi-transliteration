@@ -1,4 +1,9 @@
-"""Rebuild the frozen development control in memory without changing any artifacts."""
+"""Rebuild a frozen development control in memory without changing any artifacts.
+
+    python scripts/verify_ensemble_control.py                      # current control (M1234)
+    python scripts/verify_ensemble_control.py --control experiments/ensemble_m124_control.json
+"""
+import argparse
 import hashlib
 import json
 import sys
@@ -11,10 +16,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.score_test_like import DEFAULT_MANIFEST, check_file, check_manifest, fingerprint, load_dev
 from src.evaluation.metrics import corpus_metrics
-from src.inference.consensus import guarded_vote
+from src.inference.consensus import guarded_vote, weighted_guarded_vote
 from src.preprocessing.noise import line_mask
 
-CONTROL = ROOT / "experiments/ensemble_m124_control.json"
+CONTROL = ROOT / "experiments/ensemble_m124_control.json"     # first control, still verifiable
+CURRENT = ROOT / "experiments/ensemble_m1234_control.json"    # comparison control from 15 Dec
 
 
 def prediction_digest(ids, texts):
@@ -28,8 +34,8 @@ def prediction_digest(ids, texts):
     return digest.hexdigest()
 
 
-def verify():
-    spec = json.loads(CONTROL.read_text(encoding="utf-8"))
+def verify(control=CURRENT):
+    spec = json.loads(Path(control).read_text(encoding="utf-8"))
     # Tied optimal alignments may resolve differently in another RapidFuzz version.
     version_note = ("" if rapidfuzz.__version__ == spec["rapidfuzz"] else
                     f" (RapidFuzz {rapidfuzz.__version__} installed, control made with {spec['rapidfuzz']})")
@@ -52,7 +58,11 @@ def verify():
 
     predictions = []
     for row_id, source, candidates in zip(dev["ID"], dev["Franco_clean"], zip(*inputs)):
-        text = guarded_vote(source, candidates, threshold=spec["threshold"], row_id=row_id)
+        if spec.get("rule") == "weighted":     # order and weights come from the manifest
+            text = weighted_guarded_vote(source, candidates, tuple(spec["weights"]),
+                                         spec["threshold"], row_id=row_id)
+        else:                                  # m124_guarded_v1 has no rule field
+            text = guarded_vote(source, candidates, threshold=spec["threshold"], row_id=row_id)
         if line_mask(text) != line_mask(source):
             raise ValueError(f"Control lost the source line layout for row {row_id}")
         predictions.append(text)
@@ -61,8 +71,10 @@ def verify():
     metrics = corpus_metrics(dev["Egyptian"], predictions)
     if metrics != spec["metrics"]:
         raise ValueError(f"Control metrics changed: {metrics}{version_note}")
-    print(f"Verified {metrics['rows']} documents, CER {metrics['cer']:.4%}, WER {metrics['wer']:.4%}")
+    print(f"Verified {spec['name']}: {metrics['rows']} documents, CER {metrics['cer']:.4%}, WER {metrics['wer']:.4%}")
 
 
 if __name__ == "__main__":
-    verify()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--control", type=Path, default=CURRENT, help="frozen control manifest")
+    verify(parser.parse_args().control)

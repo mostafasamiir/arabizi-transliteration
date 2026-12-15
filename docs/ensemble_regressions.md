@@ -4,9 +4,9 @@
 
 ## Frozen comparison control
 
-Use [m124_guarded_v1](../experiments/ensemble_m124_control.json) as the baseline for subsequent experiments. Keep this manifest unchanged and use a separate output directory for new candidates. The baseline has 566,979 edits over 5,740,989 reference characters, 195,798 word errors over 979,201 words and four exact documents.
+[m124_guarded_v1](../experiments/ensemble_m124_control.json) was the baseline until 15 December. It is superseded as the comparison control by [m1234_weighted_v1](ensemble_m3_screen.md#frozen-control-m1234_weighted_v1) at 9.5288%. Keep this manifest unchanged and use a separate output directory for new candidates. The baseline has 566,979 edits over 5,740,989 reference characters, 195,798 word errors over 979,201 words and four exact documents.
 
-With the frozen dev split and the three private prediction files at the paths in the manifest, run `python scripts/verify_ensemble_control.py`. The command verifies the dev manifest and a digest of each input's IDs and predictions (content, not file bytes), regenerates the vote in memory, checks a digest of all ordered IDs and raw predictions, then recomputes the official metrics. It does not overwrite any files. If the installed RapidFuzz version differs from the recorded one, it warns and names both versions in any mismatch error, since tied optimal alignments can resolve differently. The greedy prediction file is needed only for the broader experiments.
+With the frozen dev split and the three private prediction files at the paths in the manifest, run `python scripts/verify_ensemble_control.py --control experiments/ensemble_m124_control.json`. The command verifies the dev manifest and a digest of each input's IDs and predictions (content, not file bytes), regenerates the vote in memory, checks a digest of all ordered IDs and raw predictions, then recomputes the official metrics. It does not overwrite any files. If the installed RapidFuzz version differs from the recorded one, it warns and names both versions in any mismatch error, since tied optimal alignments can resolve differently. The greedy prediction file is needed only for the broader experiments.
 
 ## What went wrong in the 703 documents?
 
