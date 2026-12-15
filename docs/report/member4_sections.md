@@ -101,7 +101,20 @@ runs it on every model's dev predictions.
 5. **Spelling variants matter little**: normalizing ى/ي, أ/إ/آ/ا and diacritics only lowers CER from 10.6% to
    10.2% (diagnostic only).
 
-**[TBD: the same analysis on the final ensemble's predictions (`beam_guarded_predictions.parquet` from Member 1), with `notebooks/05_error_analysis.ipynb` and `scripts/m4_short_rows.py`.]**
+**Final ensembles** (`docs/ENSEMBLE_ERROR_ANALYSIS.md`, provisional until the final selection):
+
+| Run | CER | Deletions | Substitutions | Insertions | Errors in mismatch documents | CER of other documents |
+|---|---:|---:|---:|---:|---:|---:|
+| M4 alone | 10.59% | 365,018 | 163,899 | 79,227 | 70.4% | 5.44% |
+| M1 + M2 + M4 | 9.88% | 367,749 | 134,949 | 64,281 | 72.0% | 4.79% |
+| M1 + M2 + M3 | 9.58% | 360,314 | 127,993 | 61,928 | 73.0% | 4.49% |
+
+Voting removes about a fifth of the substitutions and insertions but none of the deletions, because it can fix
+a wrong letter but cannot restore text that is not in the input. Almost three quarters of the final
+ensemble's errors are in the 936 documents whose reference does not follow its Franco line by line; the
+genuine transliteration error is about 4.5% CER. What remains is mostly spelling conventions applied
+inconsistently in the references (hamza on alef: ايه/إيه, ان/إن; فى/في; ة/ه), emphatic letters Arabizi does
+not mark (ص/س, ط/ت, ض/د) and rare names, loanwords and Modern Standard Arabic word choices in the references.
 
 **F6 (word embeddings).** Word2Vec and FastText trained from scratch on 500,000 training chunks (167,131
 words) show why character models win: one word has many spellings (`7aga`/`haga`, `3ayz`/`3ayez`,
@@ -119,15 +132,17 @@ All on the paired full dev (`Franco_clean`, `INTERFACES.md` §8.1, global CER):
 | M1 dictionary + n-gram (F1), E7 | 10.80% | 21.04% | 8.28% | 5.36% |
 | M2 BiLSTM-CTC (F3), prefix beam 4 | 10.10% | 21.23% | 7.61% | 4.77% |
 | M4 Transformer (F3), beam 5 | 10.59% | 21.06% | 8.09% | 5.21% |
-| **Ensemble M1 + M2 + M4, guarded vote** | **9.88%** | **20.00%** | **7.39%** | **4.55%** |
+| Ensemble M1 + M2 + M4, guarded vote | 9.88% | 20.00% | 7.39% | 4.55% |
+| **Ensemble M1 + M2 + M3, guarded vote** | **9.58%** | **18.89%** | **7.09%** | **4.26%** |
 
-**Choice: the guarded M1 + M2 + M4 ensemble** (Member 1, `docs/ensemble_regressions.md`). The three models
+**Provisional choice: a guarded three-model ensemble** (Member 1, `docs/ensemble_regressions.md`). The models
 are aligned character by character and vote; if the vote changes M2's output by more than 3%, M2's own output
-is kept. It is the lowest on every view and makes different models' errors cancel out: M4 alone is 10.59%, but
-adding it to M2 + M1 saves another 0.10 points. M3 was not part of the paired comparison and is not used.
-The test-day pipeline (`scripts/predict.py --ensemble`, PR #37) runs the three models one after another with a
-resumable cache. **Backup:** M1 alone (seconds to run) is submitted early so the team always has a valid entry;
-if time runs short, M2 greedy (or `--greedy` for both neural models) is the faster variant.
+is kept. M1 + M2 + M4 gives 9.88%; with M3's bounded decoder in place of M4, **M1 + M2 + M3 gives 9.58% CER /
+18.89% WER** (matched structure 4.26%), the best so far. Member 1 is finishing the last ensemble experiments,
+so the final combination is **[TBD]**. Either way the ensemble beats every single model, because different
+models make different substitution errors. The test-day pipeline (`scripts/predict.py --ensemble`, PR #37)
+runs the models one after another with a resumable cache. **Backup:** M1 alone (seconds to run) is submitted
+early so the team always has a valid entry; if time runs short, the neural models run greedy.
 
 **[TBD: test-set size, total ensemble decoding time and the final submission file on test day.]**
 
