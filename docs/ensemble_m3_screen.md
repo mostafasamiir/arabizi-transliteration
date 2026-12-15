@@ -5,8 +5,9 @@ It made 547,049 errors over 5,740,989 characters, 180,627 errors over 979,201
 words, and matched three whole documents exactly. The comparison used saved
 outputs and no retraining. It is frozen as the new comparison control,
 **m1234_weighted_v1**, replacing M124 for future experiments (see below).
-The same rule with the [word_lm M1](m1_word_lm.md) is the current control,
-**m1234_weighted_wordlm_v1** at 9.4868%.
+The same rule with the [word_lm M1](m1_word_lm.md) gave
+**m1234_weighted_wordlm_v1** at 9.4868%, and adding Adam's fine-tuned M2 gives the
+current control, **m1234_weighted_m2ft_v1** at 9.4760%.
 
 | Candidate | Global CER | WER | Test-like CER | Matched CER | Untouched CER |
 |---|---:|---:|---:|---:|---:|
@@ -70,8 +71,27 @@ rule, weights, guard and the M2, M3 and M4 inputs, and replaces only M1 with
 | m1234_weighted_v1 | 9.5288% | 18.4464% | 7.039% | 4.208% | 7.950% | 547,049 |
 | **m1234_weighted_wordlm_v1** | **9.4868%** | **18.2901%** | **6.998%** | **4.168%** | **7.911%** | **544,635** |
 
+## Frozen control: m1234_weighted_m2ft_v1
+
+[This manifest](../experiments/ensemble_m1234_m2ft_control.json) keeps the rule,
+weights, guard, the word_lm M1 and the M3 and M4 inputs, and replaces only M2 with
+`m2_f3_2026-12-15_finetune15k`: the old M2 `m2_f3_2026-12-12_full` trained for
+15,000 more steps on the training chunks (learning rate 1e-4, fresh optimizer),
+best at step 10,000 on dev_small. Decoding is unchanged: prefix beam 4, top 16.
+
+| M2 alone (full dev) | Global CER | WER | Test-like CER | Matched CER | Untouched CER |
+|---|---:|---:|---:|---:|---:|
+| m2_f3_2026-12-14_full-beam4top16 | 10.100% | 21.232% | 7.613% | 4.772% | 8.505% |
+| **m2_f3_2026-12-15_finetune15k-beam4top16** | **9.970%** | **20.734%** | **7.481%** | **4.650%** | **8.376%** |
+
+| Control | Global CER | WER | Test-like CER | Matched CER | Untouched CER | Char errors |
+|---|---:|---:|---:|---:|---:|---:|
+| m1234_weighted_wordlm_v1 | 9.4868% | 18.2901% | 6.998% | 4.168% | 7.911% | 544,635 |
+| **m1234_weighted_m2ft_v1** | **9.4760%** | **18.2374%** | **6.990%** | **4.156%** | **7.898%** | **544,016** |
+
 `python scripts/verify_ensemble_control.py` checks this control; pass
-`--control experiments/ensemble_m1234_control.json` for the previous one.
+`--control experiments/ensemble_m1234_wordlm_control.json` or
+`--control experiments/ensemble_m1234_control.json` for the previous ones.
 
 ## Reproduction
 

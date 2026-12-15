@@ -25,15 +25,15 @@ Run from the repository root with the team environment. Download the four traine
 Use the real competition sample filename. The CLI checks its ID order and copies its exact two column names. Without a sample use `--columns` with the published header. The independent default remains `ID,Egyptian`.
 
 ```powershell
-.venv\Scripts\python.exe scripts\predict.py --ensemble checkpoints\m1_f1_2026-12-15_wordlm checkpoints\m2_f3_2026-12-12_full checkpoints\m3_f3f4_2026-12-12_full checkpoints\m4_f3_2026-12-12_full --input data\raw\test.csv --sample data\raw\sample_submission.csv --output submissions\solution.csv
+.venv\Scripts\python.exe scripts\predict.py --ensemble checkpoints\m1_f1_2026-12-15_wordlm checkpoints\m2_f3_2026-12-15_finetune15k checkpoints\m3_f3f4_2026-12-12_full checkpoints\m4_f3_2026-12-12_full --input data\raw\test.csv --sample data\raw\sample_submission.csv --output submissions\solution.csv
 ```
 
-The CLI order is **M1, M2, M3, M4**. The four inputs select the [9.4868% weighted control](ensemble_m3_screen.md#frozen-control-m1234_weighted_wordlm_v1). M1 is the [word_lm build](m1_word_lm.md): its folder also needs `word_lm.npz`, and the loader refuses it without. With the E7 M1 `m1_f1_2026-12-14_official` instead, the same rule gives the previous 9.5288% control.
+The CLI order is **M1, M2, M3, M4**. The four inputs select the [9.4760% weighted control](ensemble_m3_screen.md#frozen-control-m1234_weighted_m2ft_v1). M1 is the [word_lm build](m1_word_lm.md): its folder also needs `word_lm.npz`, and the loader refuses it without. M2 is Adam's fine-tuned `m2_f3_2026-12-15_finetune15k` (15,000 more training steps from `m2_f3_2026-12-12_full`, best at step 10,000). With the older M2 `m2_f3_2026-12-12_full` the same rule gives the previous 9.4868% control, and with the E7 M1 `m1_f1_2026-12-14_official` as well, 9.5288%.
 
 | Input | Decoder | Weight |
 |---|---|---:|
 | M1 E7 + word_lm | Dictionary, character n-grams, word bigram spelling choice | 1 |
-| M2 F3 | Prefix beam 4 with top 16 nonblank candidates plus blank | 1 |
+| M2 F3, fine-tuned | Prefix beam 4 with top 16 nonblank candidates plus blank | 1 |
 | M3 F3+F4 | Beam 5, length penalty 0.6, bounded stopping | 2 |
 | M4 F3 | Beam 5, length penalty 0.6 | 1 |
 
@@ -96,14 +96,14 @@ assert m["cer"] <= spec["metrics"]["cer"] + 0.0005, "CER more than 0.05 points a
 An exact digest is the best outcome, but a few changed rows from GPU batching
 are expected. Investigate the decoder settings and checkpoints before using
 the pipeline on competition data if CER is more than 0.05 points above
-9.4868%. Repeat with the same cache to test resume.
+9.4760%. Repeat with the same cache to test resume.
 
 ### Replay existing predictions
 
 For a rehearsal, create `submissions/dev_rehearsal_m1234/paired.csv`, a two-column CSV with the header `id,franco`, the frozen dev IDs and `Franco_clean` text in order. The Kaggle cell above writes the same file. Keep it separate from competition input. Use the four corresponding prediction Parquets in M1, M2, M3, M4 order. The reader checks every ID and source string and reads only ID, Franco and Predicted. The caller is responsible for selecting the right models and decoders.
 
 ```powershell
-.venv\Scripts\python.exe scripts\predict.py --dev-multiline --from-parquet experiments\results\m1_f1_2026-12-15_wordlm_predictions.parquet experiments\results\m2_paired_handoff\m2_f3_2026-12-14_full-beam4top16_predictions.parquet experiments\results\m3_paired_handoff\m3_f3f4_2026-12-12_full-bounded_predictions.parquet experiments\results\m4_paired_handoff\m4_f3_2026-12-14_paired_predictions.parquet --input submissions\dev_rehearsal_m1234\paired.csv --output submissions\dev_rehearsal_m1234\m1234.csv --columns id,arabic
+.venv\Scripts\python.exe scripts\predict.py --dev-multiline --from-parquet experiments\results\m1_f1_2026-12-15_wordlm_predictions.parquet experiments\results\m2_finetune_handoff\m2_f3_2026-12-15_finetune15k-beam4top16_predictions.parquet experiments\results\m3_paired_handoff\m3_f3f4_2026-12-12_full-bounded_predictions.parquet experiments\results\m4_paired_handoff\m4_f3_2026-12-14_paired_predictions.parquet --input submissions\dev_rehearsal_m1234\paired.csv --output submissions\dev_rehearsal_m1234\m1234.csv --columns id,arabic
 ```
 
 ## Single-model backup and submission checklist
