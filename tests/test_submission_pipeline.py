@@ -308,3 +308,19 @@ def test_m3_slot_requires_f3_embedding(tmp_path):
         "model:\n  name: seq2seq_attention\n  feature: onehot\n  word_features: true\n", encoding="utf-8")
     with pytest.raises(ValueError, match="M3 F3"):
         checkpoint_key(folder, "seq2seq_attention")
+
+
+def test_dev_replay_never_defaults_to_the_competition_file(tmp_path, monkeypatch):
+    import scripts.predict as p
+    monkeypatch.setattr(p, "ROOT", tmp_path)
+    source = input_file(tmp_path / "test.csv")
+    ids, rows = read_test(source)
+    paths = [tmp_path / f"{m}.parquet" for m in ("m1", "m2", "m3", "m4")]
+    for path in paths:
+        pq.write_table(pa.table(dict(ID=ids, Franco=rows, Predicted=["أنا،\n\nانت", "سنة ٢٠٢٦"])), path)
+    args = ["--input", str(source), "--from-parquet", *map(str, paths)]
+    assert main(args + ["--dev-multiline", "--columns", "id,arabic"]) == 0
+    assert (tmp_path / "submissions" / "dev_replay.csv").exists()
+    assert not (tmp_path / "submissions" / "solution.csv").exists()
+    assert main(args) == 0
+    assert (tmp_path / "submissions" / "solution.csv").exists()

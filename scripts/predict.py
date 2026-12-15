@@ -170,7 +170,11 @@ def main(argv=None):
         parser.error("Choose --greedy for all models or --m2-decode for M2 alone")
     if args.checkpoint and args.m2_decode and model_type(args.checkpoint) != "bilstm_ctc":
         parser.error("--m2-decode requires an M2 checkpoint")
-    default = f"{args.checkpoint.name}_test.csv" if args.checkpoint else "solution.csv"
+    # A dev replay must never land on the competition file by default.
+    if args.dev_multiline:
+        default = "dev_replay.csv"
+    else:
+        default = f"{args.checkpoint.name}_test.csv" if args.checkpoint else "solution.csv"
     output = args.output or ROOT / "submissions" / default
     protected = [args.input] + ([args.sample] if args.sample else []) + (args.from_parquet or [])
     if output.suffix.lower() != ".csv" or any(output.resolve() == p.resolve() for p in protected):

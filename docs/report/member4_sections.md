@@ -52,12 +52,17 @@ The same code is used for evaluation, test day and the demo (`src/inference/pred
 2. **Clean** — the same cleaning as training (Member 1, `INTERFACES.md` §4).
 3. **Chunk** — each row is cut into chunks of at most 256 characters along line and sentence boundaries.
 4. **Predict in batches** — chunks from all rows are sorted by length and decoded 64 at a time.
-5. **Join** — chunk outputs go back to their rows in order, with the original line breaks; Latin digits
+5. **Join** — chunk outputs go back to their rows in order, with the original line breaks (the competition
+   file then joins each row's lines with a space, below); Latin digits
    become Arabic-Indic digits (٠–٩) and `,` `?` `;` `%` become `،` `؟` `؛` `٪` (rule P6, Project FAQ Q5/Q6).
 
 `scripts/predict.py` turns `test.csv` into the submission file and then re-opens it and checks:
-columns `ID, Egyptian`; same rows and IDs in the same order as `test.csv`; no empty predictions; same number
-of lines per row as the cleaned Franco; no 0–9 digits; readable Arabic. It prints PASS/FAIL for each.
+columns `ID, Egyptian` (copied from `sample_submission.csv`); same rows and IDs in the same order; a blank
+prediction only for a source that is blank after cleaning; **one line per row**, because the competition
+flattens every text field and asks for no embedded newlines, so each prediction's lines are joined with a
+space after decoding and voting; no 0–9 digits; readable Arabic. It prints PASS/FAIL for each. Dev replays
+(`--dev-multiline`) keep the line layout for comparison with the frozen controls and write to a separate
+default file, `submissions/dev_replay.csv`.
 
 **Timing (3-hour rule).** Full dev (2,901 rows, about 5.7 million characters) on a T4: M4 beam 5 80.6 min,
 M4 beam 3 49.8 min, M4 greedy 15.2 min, M3 beam 27.9 min, M3 greedy 2.1 min, M1 seconds. All fit the limit for

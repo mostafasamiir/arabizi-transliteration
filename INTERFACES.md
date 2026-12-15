@@ -339,7 +339,7 @@ Saved to `experiments/results/<run_name>.json`:
 | Rule | Agreement |
 | :--- | :--- |
 | Input | `data/raw/test.csv`, read with the same settings as `dataset.csv` (§3.1) |
-| Output | `submissions/<run_name>_test.csv`, UTF-8, **one record per test row**, with line breaks inside the quoted field exactly as in the input format |
+| Output | `submissions/solution.csv` (ensemble) or `submissions/<run_name>_test.csv` (one checkpoint), UTF-8, **one record and one physical line per test row**: each prediction's lines are joined with a space after decoding and voting, as the competition flattens every text field. `--dev-multiline` keeps line breaks for frozen dev replays only and writes `submissions/dev_replay.csv` by default |
 | Columns | `ID`, `Egyptian`, unless the TA announces another format |
 | Row order | Same as `test.csv` |
 | Checks before submitting | Same row count · same IDs in the same order · blank predictions only for entirely blank cleaned sources · single-line Egyptian predictions for competition CSVs (preserve layout for multiline dev replay) · no `0-9` digits in predictions (P6) · the file reopens correctly as CSV with Arabic visible |
