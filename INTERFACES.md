@@ -339,10 +339,10 @@ Saved to `experiments/results/<run_name>.json`:
 | Rule | Agreement |
 | :--- | :--- |
 | Input | `data/raw/test.csv`, read with the same settings as `dataset.csv` (§3.1) |
-| Output | `submissions/<run_name>_test.csv`, UTF-8, **one record per test row**, with line breaks inside the quoted field exactly as in the input format |
+| Output | `submissions/solution.csv` (ensemble) or `submissions/<run_name>_test.csv` (one checkpoint), UTF-8, **one record and one physical line per test row**: each prediction's lines are joined with a space after decoding and voting, as the competition flattens every text field. `--dev-multiline` keeps line breaks for frozen dev replays only and writes `submissions/dev_replay.csv` by default |
 | Columns | `ID`, `Egyptian`, unless the TA announces another format |
 | Row order | Same as `test.csv` |
-| Checks before submitting | Same row count · same IDs in the same order · blank predictions only for entirely blank cleaned sources · same line count and blank-line positions as the cleaned Franco input · no `0-9` digits in predictions (P6) · the file reopens correctly as CSV with Arabic visible |
+| Checks before submitting | Same row count · same IDs in the same order · blank predictions only for entirely blank cleaned sources · single-line Egyptian predictions for competition CSVs (preserve layout for multiline dev replay) · no `0-9` digits in predictions (P6) · the file reopens correctly as CSV with Arabic visible |
 | Timing | `predict.py` is timed on the full dev split (about 6M characters) by the end of Week 11. If the test set would take more than **3 hours**, greedy decoding replaces beam search |
 | No retraining | Test day uses frozen checkpoints only |
 | Final model | The run with the lowest **full dev CER**, chosen by the team on the last day of Week 12 |

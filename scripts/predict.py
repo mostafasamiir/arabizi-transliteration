@@ -1,7 +1,7 @@
 """Build and validate a submission from a checkpoint, M1234, M124 or saved predictions.
 
     python scripts/predict.py --checkpoint checkpoints/<run_name>
-    python scripts/predict.py --ensemble <M1> <M2> <M3> <M4> --input data/raw/testset.csv --columns id,arabic
+    python scripts/predict.py --ensemble <M1> <M2> <M3> <M4> --input data/raw/test.csv --sample data/raw/sample_submission.csv
 """
 
 import argparse
@@ -69,7 +69,12 @@ def write_submission(path, ids, predictions, columns=("ID", "Egyptian")):
             writer.writerow([row_id, text])
 
 
-def check_submission(path, ids, franco, columns=("ID", "Egyptian")):
+def flatten_prediction(text):
+    """Join lines with a space, preserving word boundaries and within-line spacing."""
+    return " ".join(line.strip() for line in text.splitlines() if line.strip())
+
+
+def check_submission(path, ids, franco, columns=("ID", "Egyptian"), *, single_line=False):
     """The automatic checks of INTERFACES §10. Returns True when all pass."""
     # Re-open the file we just wrote, exactly like a grader would.
     with open(path, encoding="utf-8", newline="") as f:
@@ -90,17 +95,20 @@ def check_submission(path, ids, franco, columns=("ID", "Egyptian")):
     blank_sources = 0
     for row_id, source, text in zip(out_ids, franco, out_text):
         expected = line_mask(layout_source(source))
+        if single_line:
+            expected = [any(expected)]
         actual = line_mask(unify_line_breaks(text))
         if not any(actual):
             if any(expected):
                 empty.append(row_id)
             else:
                 blank_sources += 1
-        if expected != actual:
+        if expected != actual or (single_line and text != flatten_prediction(text)):
             wrong_lines.append(row_id)
     checks.append((f"empty predictions ({blank_sources} for blank cleaned sources, "
                    f"{len(empty)} for sources with content)", not empty))
-    checks.append((f"same number of lines per row and blank positions ({len(wrong_lines)} differ)", not wrong_lines))
+    layout = "single-line predictions" if single_line else "matching line count and blank positions"
+    checks.append((f"{layout} ({len(wrong_lines)} differ)", not wrong_lines))
 
     unformatted = [i for i, text in zip(out_ids, out_text) if text != to_arabic_digits(text)]
     checks.append((f"Arabic digits and punctuation ({len(unformatted)} rows differ)", not unformatted))
@@ -134,11 +142,13 @@ def main(argv=None):
     parser.add_argument("--input", type=Path, default=ROOT / "data" / "raw" / "test.csv")
     parser.add_argument("--output", type=Path, help="default: submissions/<checkpoint name>_test.csv")
     schema = parser.add_mutually_exclusive_group()
-    schema.add_argument("--columns", default="ID,Egyptian", help="output header, e.g. id,arabic")
+    schema.add_argument("--columns", default="ID,Egyptian", help="ID,Egyptian for competition output")
     schema.add_argument("--sample", type=Path, help="use the competition sample header and check its IDs")
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--greedy", action="store_true", help="greedy instead of beam search (faster)")
     parser.add_argument("--device", help="cpu or cuda (default: cuda if available)")
+    parser.add_argument("--dev-multiline", action="store_true",
+                        help="preserve lines for frozen dev comparisons only")
     args = parser.parse_args(argv)
     inputs = args.ensemble or args.from_parquet
     if args.legacy_m124 and not inputs:
@@ -160,7 +170,11 @@ def main(argv=None):
         parser.error("Choose --greedy for all models or --m2-decode for M2 alone")
     if args.checkpoint and args.m2_decode and model_type(args.checkpoint) != "bilstm_ctc":
         parser.error("--m2-decode requires an M2 checkpoint")
-    default = f"{args.checkpoint.name}_test.csv" if args.checkpoint else "solution.csv"
+    # A dev replay must never land on the competition file by default.
+    if args.dev_multiline:
+        default = "dev_replay.csv"
+    else:
+        default = f"{args.checkpoint.name}_test.csv" if args.checkpoint else "solution.csv"
     output = args.output or ROOT / "submissions" / default
     protected = [args.input] + ([args.sample] if args.sample else []) + (args.from_parquet or [])
     if output.suffix.lower() != ".csv" or any(output.resolve() == p.resolve() for p in protected):
@@ -170,6 +184,8 @@ def main(argv=None):
     ids, franco = read_test(args.input)
     if args.sample:
         columns = sample_header(args.sample, ids)
+    if not args.dev_multiline and columns != ["ID", "Egyptian"]:
+        parser.error("Competition output requires ID,Egyptian. Use --dev-multiline for legacy dev runs.")
     print(f"  {len(ids):,} rows")
 
     start = time.monotonic()
@@ -193,12 +209,15 @@ def main(argv=None):
     output.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=output.parent, prefix=output.name + ".", suffix=".tmp", delete=False) as f:
         pending = Path(f.name)
+    if not args.dev_multiline:
+        predictions = [flatten_prediction(text) for text in predictions]
     write_submission(pending, ids, predictions, columns)
-    if not check_submission(pending, ids, franco, columns):
+    if not check_submission(pending, ids, franco, columns, single_line=not args.dev_multiline):
         print(f"FAILED validation. Inspect {pending}. Destination unchanged.")
         return 1
     pending.replace(output)
-    print(f"Wrote {output}\nREADY TO SUBMIT")
+    print(f"Wrote {output}")
+    print("DEV REPLAY ONLY" if args.dev_multiline else "READY TO SUBMIT")
     return 0
 
 
