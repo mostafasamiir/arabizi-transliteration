@@ -8,8 +8,23 @@ import pytest
 
 from scripts.predict import check_submission, main, read_test, sample_header
 from src.inference.predictor import Predictor
-from src.inference.submission import from_checkpoints, from_parquet
+from src.inference.submission import combine_predictions, from_checkpoints, from_parquet
 from src.models.ngram_baseline import NgramBaseline
+
+
+def test_emoji_only_lines_keep_their_positions(tmp_path):
+    from scripts.predict import write_submission
+
+    source = "😀\r\nana😀\r\n  😀😀  \r\n\r\nenta\r\n😀"
+    expected = "\nأنا\n\n\nانت\n"
+    rows = combine_predictions(["7"], [source], [[expected], [expected], [source]])
+    assert rows == [expected]
+    path = tmp_path / "out.csv"
+    write_submission(path, ["7"], rows)
+    assert check_submission(path, ["7"], [source])
+    for invalid in [expected[1:], expected.replace("أنا", ""), source, ""]:
+        write_submission(path, ["7"], [invalid])
+        assert not check_submission(path, ["7"], [source])
 
 
 def input_file(path):

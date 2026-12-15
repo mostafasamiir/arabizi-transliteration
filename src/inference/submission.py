@@ -9,6 +9,7 @@ from tempfile import NamedTemporaryFile
 import yaml
 
 from src.inference.consensus import guarded_vote
+from src.preprocessing.cleaner import remove_emoji
 from src.inference.predictor import Predictor, best_device, model_type
 from src.preprocessing.normalizer import unify_line_breaks
 
@@ -127,10 +128,15 @@ def from_parquet(paths, ids, rows):
     return combine_predictions(ids, rows, predictions)
 
 
+def layout_source(source):
+    """P5 empties emoji-only lines but keeps their positions in the document."""
+    return remove_emoji(unify_line_breaks(source))
+
+
 def combine_predictions(ids, rows, predictions):
     if (len(predictions) != 3 or len(ids) != len(rows)
             or any(len(p) != len(rows) for p in predictions)):
         raise ValueError("M1, M2 and M4 must each predict every input row")
     m1, m2, m4 = predictions
-    return [guarded_vote(unify_line_breaks(source), [b, c, a], row_id=row_id)
+    return [guarded_vote(layout_source(source), [b, c, a], row_id=row_id)
             for row_id, source, a, b, c in zip(ids, rows, m1, m2, m4)]

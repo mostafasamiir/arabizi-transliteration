@@ -15,6 +15,10 @@ them multi-line). All checks passed, and M1 took 9 seconds.
 
 ## Frozen M124 submission
 
+Emoji-only lines become blank under P5. Voting and CSV validation preserve their
+positions, including leading and trailing lines. Missing text on any remaining
+content line or an entirely empty prediction still fails validation.
+
 Run from the repository root with the team environment. Download the three trained model folders into private storage. M1 needs `config.yaml` and `weights.json`. Both neural folders need `config.yaml`, `weights.pt`, `vocab_franco.json` and `vocab_arabic.json`. Use the exact trained runs below. The loaders check model families and key settings, but cannot certify the training run from its folder name.
 
 Use the real competition sample filename. The CLI checks its ID order and copies its exact two column names. Without a sample use `--columns` with the published header. The independent default remains `ID,Egyptian`.

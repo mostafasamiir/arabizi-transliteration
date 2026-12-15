@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from src.inference.predictor import Predictor, model_type
+from src.inference.submission import layout_source
 from src.preprocessing.cleaner import to_arabic_digits
 from src.preprocessing.noise import line_mask
 from src.preprocessing.normalizer import unify_line_breaks
@@ -85,10 +86,9 @@ def check_submission(path, ids, franco, columns=("ID", "Egyptian")):
     empty = [i for i, text in zip(out_ids, out_text) if not text.strip()]
     checks.append((f"no empty predictions ({len(empty)} empty)", not empty))
 
-    # Line counts: compared with the raw test row, as the competition asks
-    # (cleaning never adds or drops a line, so this is also what the model saw).
+    # P5 keeps the original line count, including positions emptied by emoji removal.
     wrong_lines = [i for i, f_text, a_text in zip(out_ids, franco, out_text)
-                   if line_mask(unify_line_breaks(f_text)) != line_mask(unify_line_breaks(a_text))]
+                   if line_mask(layout_source(f_text)) != line_mask(unify_line_breaks(a_text))]
     checks.append((f"same number of lines per row and blank positions ({len(wrong_lines)} differ)", not wrong_lines))
 
     unformatted = [i for i, text in zip(out_ids, out_text) if text != to_arabic_digits(text)]
