@@ -161,3 +161,29 @@ def test_real_checkpoint_loaders(tmp_path, data_dir):
     assert check_submission(output, *read_test(source), columns=("id", "arabic"))
     with pytest.raises(ValueError, match="expected"):
         from_checkpoints(folders[::-1], ["1"], ["ana"], cache=tmp_path / "cache")
+
+
+def test_review_fixes_blank_lines_ids_invisible_marks_and_empty_rows(tmp_path):
+    from scripts.predict import write_submission
+
+    path = tmp_path / "test.csv"
+    path.write_text("id,franco\r\nab-1,ana\r\nab-2,\U0001F600\U0001F600\r\n\r\n", encoding="utf-8")
+    ids, rows = read_test(path)                      # trailing blank line and text IDs are fine
+    assert ids == ["ab-1", "ab-2"]
+    out = tmp_path / "out.csv"
+    write_submission(out, ids, ["أنا", ""])           # emoji-only source: blank answer is valid
+    assert check_submission(out, ids, rows)
+    write_submission(out, ids, ["", ""])              # a source with content still needs text
+    assert not check_submission(out, ids, rows)
+
+    source = "ana\n‏\nenta"                     # cleaning empties the invisible-mark line
+    write_submission(out, ["1"], ["أنا\n\nانت"])
+    assert check_submission(out, ["1"], [source])
+    assert combine_predictions(["1"], [source], [["أنا\n\nانت"]] * 3) == ["أنا\n\nانت"]
+
+
+def test_malformed_csv_reports_its_line(tmp_path):
+    path = tmp_path / "bad.csv"
+    path.write_text('id,franco\n1,a\n2,"ana"enta\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="line 3"):
+        read_test(path)

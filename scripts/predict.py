@@ -31,6 +31,7 @@ def read_test(path):
             raise ValueError("Expected a two-column ID,Franco input file")
         ids.extend(batch.ids)
         franco.extend(batch.franco)
+    bad_rows = [bad for bad in bad_rows if bad.reason != "blank line"]  # no row to lose
     if bad_rows:
         raise ValueError(f"Rejected {len(bad_rows)} input rows, first at line {bad_rows[0].line}")
     if not ids or len(set(ids)) != len(ids):
@@ -83,7 +84,9 @@ def check_submission(path, ids, franco, columns=("ID", "Egyptian")):
     checks.append(("same number of rows as test.csv", len(body) == len(ids) == len(franco)))
     checks.append(("same IDs in the same order", out_ids == [str(i) for i in ids]))
 
-    empty = [i for i, text in zip(out_ids, out_text) if not text.strip()]
+    # A source with no content after cleaning (e.g. emoji only) has a blank answer.
+    empty = [i for i, f_text, text in zip(out_ids, franco, out_text)
+             if not text.strip() and any(line_mask(layout_source(f_text)))]
     checks.append((f"no empty predictions ({len(empty)} empty)", not empty))
 
     # P5 keeps the original line count, including positions emptied by emoji removal.

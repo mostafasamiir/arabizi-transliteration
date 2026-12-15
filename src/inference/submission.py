@@ -9,9 +9,8 @@ from tempfile import NamedTemporaryFile
 import yaml
 
 from src.inference.consensus import guarded_vote
-from src.preprocessing.cleaner import remove_emoji
+from src.preprocessing.cleaner import clean_franco
 from src.inference.predictor import Predictor, best_device, model_type
-from src.preprocessing.normalizer import unify_line_breaks
 
 NAMES = ("ngram_baseline", "bilstm_ctc", "transformer")
 NEURAL_FILES = ("config.yaml", "weights.pt", "vocab_franco.json", "vocab_arabic.json")
@@ -129,8 +128,9 @@ def from_parquet(paths, ids, rows):
 
 
 def layout_source(source):
-    """P5 empties emoji-only lines but keeps their positions in the document."""
-    return remove_emoji(unify_line_breaks(source))
+    """The cleaned source, as the models see it: lines emptied by cleaning (emoji,
+    invisible marks) stay blank in their positions, so they need no output text."""
+    return clean_franco(source)
 
 
 def combine_predictions(ids, rows, predictions):

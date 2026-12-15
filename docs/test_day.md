@@ -10,7 +10,7 @@ them multi-line). All checks passed, and M1 took 9 seconds.
 | :-- | :-- |
 | No training on the test set (grade 0) | `testset.csv` is only ever an input to `predict.py`. No fitting, no tuning, no error analysis, and no looking at the rows to pick a model. |
 | Leaderboard during the competition = part of the test | Don't chase the public score. Choose the model by **dev** CER, as we always have. Final ranking uses 100% of the test. |
-| Same id, same spaces and line formatting per row | `predict.py` checks ids, order, row count, and **line count per row against the raw test row**. Use it, and don't edit the CSV by hand or in Excel. |
+| Same id, same spaces and line formatting per row | `predict.py` checks ids, order, row count, and **the line count and blank-line positions per row against the cleaned test row** (lines that cleaning empties, like emoji-only ones, stay blank). Use it, and don't edit the CSV by hand or in Excel. |
 | The email in the doc must be logged in on Kaggle | Each member: open Kaggle in your browser and confirm the account email before the competition starts. |
 
 ## Frozen M124 submission

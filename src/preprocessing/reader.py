@@ -165,7 +165,7 @@ def detect_layout(header: List[str]) -> bool:
 
 
 def parse_row(
-    row: List[str], n_fields: int, start_line: int
+    row: List[str], n_fields: int, start_line: int, numeric_id: bool = True
 ) -> "tuple[Optional[list], Optional[BadRow]]":
     """
     Validate one CSV row and turn its ID into an integer.
@@ -213,6 +213,11 @@ def parse_row(
             reason=f"expected {n_fields} fields, found {len(row)}",
             preview=",".join(row)[:PREVIEW_CHARS],
         )
+    if not numeric_id:  # competition IDs: any nonempty text, kept as written
+        if not row[0].strip():
+            return None, BadRow(line=start_line, reason="empty ID",
+                                preview=",".join(row)[:PREVIEW_CHARS])
+        return list(row), None
     try:
         row_id = int(row[0])
     except ValueError:
@@ -294,7 +299,13 @@ def read_batches(
         # spans lines 2-14 leaves line_num at 14, so the NEXT row starts at 15.
         next_row_start = reader.line_num + 1
 
-        for row in reader:
+        while True:
+            try:
+                row = next(reader)
+            except StopIteration:
+                break
+            except csv.Error as error:  # strict mode: report where, not just what
+                raise ValueError(f"Malformed CSV at line {reader.line_num}: {error}") from error
             start_line = next_row_start
             next_row_start = reader.line_num + 1
 
@@ -304,7 +315,7 @@ def read_batches(
                     bad_rows.append(BadRow(start_line, "blank line", ""))
                 continue
 
-            values, problem = parse_row(row, n_fields, start_line)
+            values, problem = parse_row(row, n_fields, start_line, numeric_id=not preserve_ids)
             if problem is not None:
                 if bad_rows is not None:
                     bad_rows.append(problem)
