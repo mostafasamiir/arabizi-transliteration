@@ -110,3 +110,54 @@ def guarded_vote(source, candidates, threshold=0.03, *, row_id=None):
     """Order candidates as M2, M4, M1. Optional row_id only labels warnings."""
     voted = combine(source, candidates, row_id=row_id)
     return candidates[0] if prefer_base(source, candidates[0], voted, threshold) else voted
+
+
+# Weighted four-model vote (frozen control m1234_weighted_v1, 9.5288% dev CER).
+WEIGHTED_ORDER = ("M2", "M3", "M4", "M1")
+WEIGHTS = (1, 2, 1, 1)
+
+
+def weighted_line(lines, weights, edits=_edits):
+    """Apply each aligned edit backed by a strict weighted majority of all votes.
+
+    lines[0] is the anchor and keeps its own vote. The anchor line is kept if
+    voting would erase its content. edits lets a caller pass a cached _edits.
+    """
+    base = lines[0]
+    proposals = {}
+    for other, weight in zip(lines[1:], weights[1:]):
+        for key, text in edits(base, other).items():
+            proposals[(key, text)] = proposals.get((key, text), 0) + weight
+    total = sum(weights)
+    parts = []
+    start = 0
+    for (key, text), support in sorted(proposals.items()):
+        if 2 * support > total:
+            pos, consumes = divmod(key, 2)
+            parts.extend((base[start:pos], text))
+            start = pos + consumes
+    result = "".join(parts) + base[start:]
+    return result if result.strip() else base
+
+
+def weighted_vote(source, candidates, weights=WEIGHTS, *, row_id=None):
+    """Vote line by line when all four candidates keep the source layout.
+
+    Otherwise take the first layout-compatible candidate in order; if none
+    qualifies, recover blank lines where possible and warn (as combine does).
+    """
+    if len(candidates) != 4 or len(weights) != 4:
+        raise ValueError("Expected four candidates (M2, M3, M4, M1) and four weights")
+    mask = line_mask(source)
+    valid = [x for x in candidates if line_mask(x) == mask]
+    if len(valid) != len(candidates):
+        return valid[0] if valid else _recover_layout(source, candidates, row_id)
+    return "\n".join(weighted_line(lines, weights)
+                     for lines in zip(*(x.split("\n") for x in candidates)))
+
+
+def weighted_guarded_vote(source, candidates, weights=WEIGHTS, threshold=0.05, *, row_id=None):
+    """Candidates in the order M2, M3, M4, M1. Return M2 when the vote changes at
+    least threshold of its characters and M2 keeps the layout."""
+    voted = weighted_vote(source, candidates, weights, row_id=row_id)
+    return candidates[0] if prefer_base(source, candidates[0], voted, threshold) else voted

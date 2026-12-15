@@ -1,6 +1,7 @@
 import pytest
 
-from src.inference.consensus import combine, guarded_vote, medoid, prefer_base, vote
+from src.inference.consensus import (combine, guarded_vote, medoid, prefer_base, vote,
+                                     weighted_guarded_vote, weighted_line, weighted_vote)
 
 
 def test_medoid_tie_and_majority():
@@ -78,3 +79,23 @@ def test_control_digest_detects_layout_and_order_changes():
     assert expected != prediction_digest([2, 1], ["b", "a\n"])
     with pytest.raises(ValueError):
         prediction_digest([1, 2], ["a"])
+
+
+def test_weighted_line_needs_a_strict_weighted_majority():
+    lines = ("ab", "axb", "axb", "ab")                 # M2 anchor, M3, M4, M1
+    assert weighted_line(lines, (1, 2, 1, 1)) == "axb"  # M3 (2) + M4 (1) = 3 of 5
+    assert weighted_line(("ab", "ab", "axb", "axb"), (1, 2, 1, 1)) == "ab"   # 2 of 5
+    assert weighted_line(("abc", "", "", ""), (1, 2, 1, 1)) == "abc"       # never erase
+
+
+def test_weighted_vote_layout_and_guard():
+    m2 = "a" * 100
+    small = "bb" + m2[2:]                             # 2% change: vote stands
+    large = "bbbbb" + m2[5:]                          # 5% change: back to M2
+    assert weighted_guarded_vote("x", [m2, small, small, m2]) == small
+    assert weighted_guarded_vote("x", [m2, large, large, m2]) == m2
+    assert weighted_vote("x\n\ny", ["xy", "a\n\nb", "c\n\nd", "e\n\nf"]) == "a\n\nb"  # first valid
+    with pytest.warns(UserWarning):                   # no layout kept: recover, never crash
+        assert weighted_guarded_vote("x\ny", ["ab", "cd", "ef", "gh"]) == "ab"
+    with pytest.raises(ValueError):
+        weighted_vote("x", ["a", "b", "c"])
