@@ -72,7 +72,8 @@ def _save_cache(path, key, texts):
     os.replace(f.name, path)
 
 
-def _predict_cached(folder, name, mode, ids, rows, cache, settings, batch_size, block_rows, device):
+def _predict_cached(folder, name, mode, ids, rows, cache, settings, batch_size, block_rows, device,
+                    m2_char_lm=None, m2_lm_weight=0.0):
     # Load at most one model at a time. A fully cached run needs no model in memory.
     predictor = None
     answers = []
@@ -86,7 +87,11 @@ def _predict_cached(folder, name, mode, ids, rows, cache, settings, batch_size, 
         cached = texts is not None
         if not cached:
             if predictor is None:
-                predictor = Predictor.load(folder, device=device, decode=mode)
+                if name == "bilstm_ctc" and m2_char_lm is not None:
+                    predictor = Predictor.load(folder, device=device, decode=mode,
+                                               char_lm_path=m2_char_lm, lm_weight=m2_lm_weight)
+                else:
+                    predictor = Predictor.load(folder, device=device, decode=mode)
                 if mode == "beam":
                     predictor.model.beam_size = 5
                     predictor.model.length_penalty = 0.6
@@ -103,13 +108,18 @@ def _predict_cached(folder, name, mode, ids, rows, cache, settings, batch_size, 
 
 
 def from_checkpoints(folders, ids, rows, *, cache, batch_size=64, block_rows=128,
-                     device=None, m2_decode="prefix_beam", greedy=False):
+                     device=None, m2_decode="prefix_beam", greedy=False,
+                     m2_char_lm=None, m2_lm_weight=0.0):
     if len(folders) not in (3, 4) or batch_size < 1 or block_rows < 1:
         raise ValueError("Expected three or four checkpoints and positive batch and block sizes")
     if len(ids) != len(rows):
         raise ValueError("Expected one ID per input row")
     if m2_decode not in ("prefix_beam", "greedy"):
         raise ValueError("Invalid M2 decoder")
+    if m2_char_lm is not None and (m2_decode != "prefix_beam" or greedy or m2_lm_weight <= 0):
+        raise ValueError("M2 character LM requires prefix_beam, non-greedy mode, and positive weight")
+    if m2_char_lm is None and m2_lm_weight != 0:
+        raise ValueError("m2_lm_weight requires m2_char_lm")
     device = device or best_device()
     names = WEIGHTED_NAMES if len(folders) == 4 else NAMES
     modes = (None, "greedy" if greedy else m2_decode) + ("greedy" if greedy else "beam",) * (len(names) - 2)
@@ -121,9 +131,19 @@ def from_checkpoints(folders, ids, rows, *, cache, batch_size=64, block_rows=128
                     for p in sorted((src / sub).glob("*.py"))])
     predictions = []
     for folder, name, mode, key in zip(folders, names, modes, keys):
-        settings = [code, key, mode, batch_size, str(device)]
+        lm_hash = None
+        if name == "bilstm_ctc" and m2_char_lm is not None:
+            h = hashlib.sha256()
+            with Path(m2_char_lm).open("rb") as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    h.update(block)
+            lm_hash = h.hexdigest()
+        settings = [code, key, mode, batch_size, str(device), lm_hash,
+                    m2_lm_weight if name == "bilstm_ctc" else 0.0]
         predictions.append(_predict_cached(folder, name, mode, ids, rows, cache, settings,
-                                           batch_size, block_rows, device))
+                                           batch_size, block_rows, device,
+                                           m2_char_lm=m2_char_lm if name == "bilstm_ctc" else None,
+                                           m2_lm_weight=m2_lm_weight if name == "bilstm_ctc" else 0.0))
     return combine_predictions(ids, rows, predictions)
 
 

@@ -134,6 +134,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--resume", action="store_true", help="continue <output-dir>/<run-name> from its last/ state")
     p.add_argument("--resume-from", type=Path,
                    help="run folder of an earlier session (e.g. read-only Kaggle input); copied, then resumed")
+    p.add_argument("--init-from", type=Path,
+                   help="initialize a new run from model weights only; uses a fresh optimizer and schedule")
     p.add_argument("--max-steps", type=int, help="override training.max_steps")
     p.add_argument("--max-epochs", type=float, help="override training.max_epochs")
     p.add_argument("--max-time-min", type=float, help="stop cleanly after N minutes this session (Kaggle: ~690)")
@@ -162,6 +164,8 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError("run name must be lowercase <model>_<features>_YYYY-MM-DD_<tag>, "
                          "e.g. m2_f3_2026-12-10_smoke")
     resuming = bool(args.resume or args.resume_from)
+    if resuming and args.init_from:
+        raise ValueError("--init-from starts a new run; do not combine it with --resume/--resume-from")
 
     # ---- where the run lives -------------------------------------------------
     if args.config is not None:
@@ -196,6 +200,9 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("--train-data tune|full is required for a new run")
         run_meta.update({"run_name": args.run_name, "train_data": args.train_data,
                          "config_path": str(args.config).replace("\\", "/")})
+        if args.init_from:
+            run_meta["initialized_from"] = str(resolve(args.init_from)).replace("\\", "/")
+            run_meta["initialization"] = "weights_only_warm_start; fresh optimizer and scheduler"
     train_data = run_meta["train_data"]
 
     training = config.setdefault("training", {})
@@ -236,6 +243,12 @@ def main(argv: list[str] | None = None) -> int:
     if (config.get("model") or {}).get("word_features"):
         extra["word_vocab"] = load_word_vocab(args, config, data_dir, run_dir, last_dir if resuming else None)
     model = model_cls(franco_vocab, arabic_vocab, config, **extra)
+    if args.init_from:
+        if config.get("model", {}).get("name") != "bilstm_ctc":
+            raise ValueError("--init-from is currently supported only for M2 (bilstm_ctc)")
+        from src.models.bilstm_ctc import warm_start_m2
+        warm_start = warm_start_m2(model, resolve(args.init_from))
+        print(f"[init] warm-started M2 weights: {json.dumps(warm_start, ensure_ascii=False)}", flush=True)
     split = "train_tune" if train_data == "tune" else "train"
     print(f"[data] indexing {split} chunks under {data_dir} ...", flush=True)
     dataset = ChunkDataset(data_dir, split, franco_vocab, arabic_vocab, ctc=ctc)

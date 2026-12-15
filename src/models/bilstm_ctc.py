@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from pathlib import Path
 import time
 from typing import Sequence
@@ -88,7 +89,8 @@ def _logaddexp(left: float, right: float) -> float:
 
 def ctc_prefix_beam_search(log_probs: torch.Tensor, output_length: int, blank_id: int,
                            *, beam_width: int = 4, suppressed_ids: Sequence[int] = (0, 1, 2),
-                           token_top_k: int | None = None) -> list[int]:
+                           token_top_k: int | None = None, lm=None,
+                           lm_weight: float = 0.0) -> list[int]:
     """Decode one ``[time, classes]`` CTC sequence by prefix beam search.
 
     Each prefix tracks separate blank-ending and nonblank-ending log mass.
@@ -103,6 +105,8 @@ def ctc_prefix_beam_search(log_probs: torch.Tensor, output_length: int, blank_id
         raise ValueError("beam_width must be positive")
     if token_top_k is not None and token_top_k < 1:
         raise ValueError("token_top_k must be positive or None")
+    if lm_weight < 0 or (lm is None and lm_weight != 0):
+        raise ValueError("lm_weight must be nonnegative and requires an LM when nonzero")
     classes = int(log_probs.shape[1])
     if not 0 <= blank_id < classes:
         raise ValueError("blank_id is outside the CTC class dimension")
@@ -148,9 +152,13 @@ def ctc_prefix_beam_search(log_probs: torch.Tensor, output_length: int, blank_id
                     # Repeating a label without an intervening blank keeps the prefix.
                     add(prefix, nonblank=p_nonblank + token_score)
                     # A second copy is possible only from a blank-ending path.
-                    add(prefix + (token,), nonblank=p_blank + token_score)
+                    extended = prefix + (token,)
+                    lm_score = lm.score_next(prefix, token) if lm is not None and lm_weight else 0.0
+                    add(extended, nonblank=p_blank + token_score + lm_weight * lm_score)
                 else:
-                    add(prefix + (token,), nonblank=total + token_score)
+                    extended = prefix + (token,)
+                    lm_score = lm.score_next(prefix, token) if lm is not None and lm_weight else 0.0
+                    add(extended, nonblank=total + token_score + lm_weight * lm_score)
 
         ranked = sorted(next_beams.items(),
                         key=lambda item: (-_logaddexp(*item[1]), item[0]))
@@ -191,6 +199,15 @@ class BiLSTMCTC(nn.Module):
         else:
             self.feature = CharEmbedding(len(franco_vocab), embedding_dim, franco_vocab.pad_id)
             input_size = embedding_dim
+        self.hidden_size = hidden_size
+        self.num_layers = num_layers
+        self.frame_position_embeddings = bool(model_cfg.get("frame_position_embeddings", False))
+        self.frame_position_embedding = None
+        if self.frame_position_embeddings:
+            self.frame_position_embedding = nn.Embedding(self.repeat_factor, input_size)
+            # Start as the original repeated-input model; fine-tuning can learn
+            # distinct representations for the two CTC frames per character.
+            nn.init.zeros_(self.frame_position_embedding.weight)
         self.encoder = nn.LSTM(
             input_size=input_size,
             hidden_size=hidden_size,
@@ -219,6 +236,9 @@ class BiLSTMCTC(nn.Module):
         # Repeat INPUT features before the recurrent stack so adjacent frames
         # can acquire different context-dependent outputs.
         features = repeat_each_timestep(features, self.repeat_factor)
+        if self.frame_position_embedding is not None:
+            phase = torch.arange(features.shape[1], device=features.device) % self.repeat_factor
+            features = features + self.frame_position_embedding(phase).unsqueeze(0)
         frame_lengths = lengths * self.repeat_factor
         packed = pack_padded_sequence(features, frame_lengths.detach().cpu(),
                                       batch_first=True, enforce_sorted=False)
@@ -277,7 +297,8 @@ class BiLSTMCTC(nn.Module):
 
     @torch.inference_mode()
     def predict_ids(self, src: torch.Tensor, src_len: torch.Tensor, *, decode: str = "greedy",
-                    beam_width: int = 4, token_top_k: int | None = None) -> list[list[int]]:
+                    beam_width: int = 4, token_top_k: int | None = None,
+                    lm=None, lm_weight: float = 0.0) -> list[list[int]]:
         was_training = self.training
         self.eval()
         try:
@@ -287,7 +308,7 @@ class BiLSTMCTC(nn.Module):
             elif decode == "prefix_beam":
                 decoded = [ctc_prefix_beam_search(
                     log_probs[:, i, :], int(length), self.blank_id,
-                    beam_width=beam_width, token_top_k=token_top_k)
+                    beam_width=beam_width, token_top_k=token_top_k, lm=lm, lm_weight=lm_weight)
                     for i, length in enumerate(frame_lengths.tolist())]
             else:
                 raise ValueError("decode must be 'greedy' or 'prefix_beam'")
@@ -306,7 +327,8 @@ class BiLSTMCTC(nn.Module):
     @torch.inference_mode()
     def predict(self, raw_rows: Sequence[str], *, batch_size: int = 64,
                 decode: str = "greedy", beam_width: int = 4,
-                token_top_k: int | None = None) -> list[str]:
+                token_top_k: int | None = None, lm=None,
+                lm_weight: float = 0.0) -> list[str]:
         """Clean, predict, rejoin rows, and format Arabic digits per P6."""
         from src.preprocessing.cleaner import clean_franco, to_arabic_digits
         from src.preprocessing.chunker import join_row, split_row
@@ -337,7 +359,7 @@ class BiLSTMCTC(nn.Module):
                 elif decode == "prefix_beam":
                     decoded = self.predict_ids(src.to(device), lengths.to(device),
                                                decode=decode, beam_width=beam_width,
-                                               token_top_k=token_top_k)
+                                               token_top_k=token_top_k, lm=lm, lm_weight=lm_weight)
                 else:
                     raise ValueError("decode must be 'greedy' or 'prefix_beam'")
                 for (row_i, _, _), token_ids in zip(items, decoded):
@@ -349,7 +371,7 @@ class BiLSTMCTC(nn.Module):
 
     @torch.inference_mode()
     def predict_many(self, raw_rows: Sequence[str], *, batch_size: int = 64,
-                     decoders: dict[str, tuple[str, int, int | None]]) -> tuple[dict[str, list[str]], dict[str, float]]:
+                     decoders: dict[str, tuple]) -> tuple[dict[str, list[str]], dict[str, float]]:
         """Decode the same model frame probabilities with several CTC decoders.
 
         Each decoder value is ``(method, beam_width, token_top_k)``. The
@@ -363,17 +385,30 @@ class BiLSTMCTC(nn.Module):
             raise ValueError("batch_size must be positive")
         if not decoders:
             raise ValueError("at least one decoder is required")
-        for name, (method, width, top_k) in decoders.items():
+        normalized = {}
+        for name, spec in decoders.items():
+            if len(spec) == 3:
+                method, width, top_k = spec
+                lm, lm_weight = None, 0.0
+            elif len(spec) == 5:
+                method, width, top_k, lm, lm_weight = spec
+            else:
+                raise ValueError("decoder specs must contain 3 values or 5 with LM and weight")
             if not name or method not in {"greedy", "prefix_beam"}:
                 raise ValueError("decoder names must be nonempty and methods greedy or prefix_beam")
-            if width < 1 or (top_k is not None and top_k < 1):
+            if width < 1 or (top_k is not None and top_k < 1) or lm_weight < 0:
                 raise ValueError("beam width and optional token_top_k must be positive")
+            if lm is None and lm_weight != 0:
+                raise ValueError("a nonzero LM weight requires an LM")
+            if lm is not None and method != "prefix_beam":
+                raise ValueError("an LM can only be used with prefix_beam decoding")
+            normalized[name] = (method, width, top_k, lm, lm_weight)
         plans = [split_row(clean_franco(row)) for row in raw_rows]
         flat_chunks = [(row_i, chunk_i, chunk.text)
                        for row_i, plan in enumerate(plans)
                        for chunk_i, chunk in enumerate(plan.chunks)]
-        outputs = {name: [[] for _ in plans] for name in decoders}
-        timings = {name: 0.0 for name in decoders}
+        outputs = {name: [[] for _ in plans] for name in normalized}
+        timings = {name: 0.0 for name in normalized}
         device = next(self.parameters()).device
         was_training = self.training
         self.eval()
@@ -393,14 +428,14 @@ class BiLSTMCTC(nn.Module):
                 if device.type == "cuda":
                     torch.cuda.synchronize(device)
                 forward_elapsed = time.perf_counter() - forward_start
-                for name, (method, width, top_k) in decoders.items():
+                for name, (method, width, top_k, lm, lm_weight) in normalized.items():
                     decode_start = time.perf_counter()
                     if method == "greedy":
                         decoded = greedy_ctc_decode(log_probs, frame_lengths, self.blank_id)
                     else:
                         decoded = [ctc_prefix_beam_search(
                             log_probs[:, i, :], int(length), self.blank_id,
-                            beam_width=width, token_top_k=top_k)
+                            beam_width=width, token_top_k=top_k, lm=lm, lm_weight=lm_weight)
                             for i, length in enumerate(frame_lengths.tolist())]
                     for (row_i, _, _), token_ids, source_n in zip(items, decoded, lengths.tolist()):
                         limit = math.floor(1.3 * source_n + 10)
@@ -448,6 +483,125 @@ class BiLSTMCTC(nn.Module):
         model.load_state_dict(weights)
         model.to(map_location)
         return model
+
+
+def warm_start_m2(model: BiLSTMCTC, checkpoint_dir: str | Path) -> dict:
+    """Initialize an F3 M2 model from saved weights, with a fresh optimizer.
+
+    Exact architecture matches load exactly. A larger hidden size receives
+    each old LSTM gate/direction in the corresponding leading slices, while
+    newly added hidden units/layers and optional frame-position embeddings
+    retain their normal initialization. Vocabulary and embedding dimensions
+    must match; shrinking or changing feature families is rejected.
+    """
+    import yaml
+
+    folder = Path(checkpoint_dir)
+    required = ("config.yaml", "weights.pt", "vocab_franco.json", "vocab_arabic.json")
+    missing = [name for name in required if not (folder / name).is_file()]
+    if missing:
+        raise FileNotFoundError(f"M2 initialization checkpoint {folder} is missing {missing}")
+    source_config = yaml.safe_load((folder / "config.yaml").read_text(encoding="utf-8")) or {}
+    source_model = source_config.get("model", {})
+    if source_model.get("name") != "bilstm_ctc" or model.feature_mode != "embedding":
+        raise ValueError("M2 warm start currently requires an F3 bilstm_ctc source and target")
+    if source_model.get("feature", source_model.get("feature_mode", "embedding")) != "embedding":
+        raise ValueError("M2 warm start source must use F3 character embeddings")
+
+    source_franco = CharVocab.load(folder / "vocab_franco.json")
+    source_arabic = CharVocab.load(folder / "vocab_arabic.json")
+    if source_franco.tokens != model.franco_vocab.tokens or source_arabic.tokens != model.arabic_vocab.tokens:
+        raise ValueError("warm-start checkpoint vocabularies differ from the target model")
+    if int(source_model.get("embedding_dim", 128)) != model.feature.embedding_dim:
+        raise ValueError("warm-start checkpoint and target embedding dimensions differ")
+    source_hidden = int(source_model.get("hidden_size", 256))
+    source_layers = int(source_model.get("num_layers", 2))
+    if source_hidden > model.hidden_size or source_layers > model.num_layers:
+        raise ValueError("warm start only supports unchanged or expanded hidden size/layer count")
+    if int(source_model.get("repeat_factor", 2)) != model.repeat_factor:
+        raise ValueError("warm-start checkpoint and target repeat factors differ")
+
+    try:
+        source_state = torch.load(folder / "weights.pt", map_location="cpu", weights_only=True)
+    except TypeError:  # PyTorch versions before weights_only
+        source_state = torch.load(folder / "weights.pt", map_location="cpu")
+    target_state = model.state_dict()
+    source_keys = set(source_state)
+    target_keys = set(target_state)
+    unexpected = sorted(source_keys - target_keys)
+    if unexpected:
+        raise ValueError(f"warm-start checkpoint has unexpected model weights: {unexpected[:8]}")
+
+    lstm_key = re.compile(r"^encoder\.(weight_ih|weight_hh|bias_ih|bias_hh)_l(\d+)(_reverse)?$")
+    transferred, fresh = [], []
+    for key, target_tensor in target_state.items():
+        if key not in source_state:
+            match = lstm_key.match(key)
+            if key == "frame_position_embedding.weight" or (match and int(match.group(2)) >= source_layers):
+                fresh.append(key)
+                continue
+            raise ValueError(f"warm-start checkpoint is missing required weight {key}")
+        source_tensor = source_state[key]
+        if source_tensor.shape == target_tensor.shape:
+            target_state[key] = source_tensor.to(dtype=target_tensor.dtype)
+            transferred.append(key)
+            continue
+
+        match = lstm_key.match(key)
+        if match:
+            kind, layer_text, _direction = match.groups()
+            layer = int(layer_text)
+            old_h, new_h = source_hidden, model.hidden_size
+            if layer >= source_layers or new_h <= old_h:
+                raise ValueError(f"unsupported LSTM shape change for {key}: "
+                                 f"{tuple(source_tensor.shape)} -> {tuple(target_tensor.shape)}")
+            expanded = target_tensor.clone()
+            for gate in range(4):
+                old_rows = slice(gate * old_h, (gate + 1) * old_h)
+                new_rows = slice(gate * new_h, gate * new_h + old_h)
+                if kind.startswith("bias"):
+                    expanded[new_rows] = source_tensor[old_rows].to(dtype=expanded.dtype)
+                else:
+                    old_cols, new_cols = source_tensor.shape[1], target_tensor.shape[1]
+                    if old_cols == new_cols:
+                        expanded[new_rows, :] = source_tensor[old_rows, :].to(dtype=expanded.dtype)
+                    elif kind == "weight_hh" and old_cols == old_h and new_cols == new_h:
+                        expanded[new_rows, :old_h] = source_tensor[old_rows, :].to(dtype=expanded.dtype)
+                    elif (kind == "weight_ih" and layer > 0 and old_cols == 2 * old_h
+                          and new_cols == 2 * new_h):
+                        expanded[new_rows, :old_h] = source_tensor[old_rows, :old_h].to(dtype=expanded.dtype)
+                        expanded[new_rows, new_h:new_h + old_h] = source_tensor[
+                            old_rows, old_h:2 * old_h].to(dtype=expanded.dtype)
+                    else:
+                        raise ValueError(f"unsupported LSTM input shape change for {key}: "
+                                         f"{tuple(source_tensor.shape)} -> {tuple(target_tensor.shape)}")
+            target_state[key] = expanded
+            transferred.append(key)
+            continue
+
+        if key == "projection.weight" and source_tensor.shape[0] == target_tensor.shape[0]:
+            old_h, new_h = source_hidden, model.hidden_size
+            if source_tensor.shape[1] != 2 * old_h or target_tensor.shape[1] != 2 * new_h:
+                raise ValueError("unsupported output projection shape change")
+            expanded = target_tensor.clone()
+            expanded[:, :old_h] = source_tensor[:, :old_h].to(dtype=expanded.dtype)
+            expanded[:, new_h:new_h + old_h] = source_tensor[:, old_h:2 * old_h].to(dtype=expanded.dtype)
+            target_state[key] = expanded
+            transferred.append(key)
+            continue
+        raise ValueError(f"unsupported warm-start shape change for {key}: "
+                         f"{tuple(source_tensor.shape)} -> {tuple(target_tensor.shape)}")
+
+    model.load_state_dict(target_state, strict=True)
+    return {
+        "source": str(folder),
+        "source_hidden_size": source_hidden,
+        "target_hidden_size": model.hidden_size,
+        "source_layers": source_layers,
+        "target_layers": model.num_layers,
+        "transferred_tensors": len(transferred),
+        "newly_initialized_tensors": fresh,
+    }
 
 
 BiLSTMCTCModel = BiLSTMCTC

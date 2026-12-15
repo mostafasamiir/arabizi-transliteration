@@ -56,13 +56,15 @@ def best_device():
 class Predictor:
     """A loaded model with one simple method: predict(raw Franco rows) -> Arabic rows."""
 
-    def __init__(self, model, name, *, decode=None):
+    def __init__(self, model, name, *, decode=None, char_lm=None, lm_weight=0.0):
         self.model = model
         self.name = name
         self.decode = decode
+        self.char_lm = char_lm
+        self.lm_weight = float(lm_weight)
 
     @classmethod
-    def load(cls, folder, config=None, device=None, decode=None):
+    def load(cls, folder, config=None, device=None, decode=None, char_lm_path=None, lm_weight=0.0):
         """Load the model saved in `folder`.
 
         config: accepted for scripts/evaluate.py; the folder's own config.yaml is what counts.
@@ -74,6 +76,18 @@ class Predictor:
         folder = Path(folder)
         name = model_type(folder)
         device = device or best_device()
+        char_lm = None
+        if char_lm_path is not None:
+            if name != "bilstm_ctc" or decode != "prefix_beam":
+                raise ValueError("a character LM requires M2 prefix-beam decoding")
+            if lm_weight <= 0:
+                raise ValueError("an M2 character LM requires a positive lm_weight")
+            from src.features.char_ngram_lm import CharNgramLM
+            from src.features.vocab import CharVocab
+            target_vocab = CharVocab.load(folder / "vocab_arabic.json")
+            char_lm = CharNgramLM.load(char_lm_path, vocab_tokens=target_vocab.tokens)
+        elif lm_weight != 0:
+            raise ValueError("lm_weight requires char_lm_path")
 
         if name == "ngram_baseline":
             from src.models.ngram_baseline import NgramBaseline
@@ -87,7 +101,7 @@ class Predictor:
             if decode is not None and hasattr(model, "decode_mode"):
                 model.decode_mode = decode
 
-        return cls(model, name, decode=decode)
+        return cls(model, name, decode=decode, char_lm=char_lm, lm_weight=lm_weight)
 
     def predict(self, rows, batch_size=64):
         """Raw Franco rows -> finished Arabic rows (same number, same order)."""
@@ -98,8 +112,11 @@ class Predictor:
         if self.name == "ngram_baseline":
             outputs = self.model.predict(rows)                         # M1 has no batch size
         elif self.name == "bilstm_ctc" and self.decode == "prefix_beam":
+            options = {}
+            if self.char_lm is not None:
+                options.update(lm=self.char_lm, lm_weight=self.lm_weight)
             outputs = self.model.predict(rows, batch_size=batch_size, decode="prefix_beam",
-                                         beam_width=4, token_top_k=16)
+                                         beam_width=4, token_top_k=16, **options)
         else:
             outputs = self.model.predict(rows, batch_size=batch_size)
 
