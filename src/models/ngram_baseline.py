@@ -577,23 +577,32 @@ class NgramBaseline:
         return [(out, math.log(best) + 1e-9)] + [(s, math.log(p)) for s, p in built if s != out]
 
     def _viterbi(self, slots: List[list]) -> List[str]:
-        """Best word sequence through the options of each slot (ties go to M1's own choice)."""
-        if not slots:
-            return []
+        """
+        Best word sequence through the options of each slot (ties go to M1's own
+        choice). A slot with no word in it (standalone punctuation such as the
+        "," in "ana , 3ayz") is kept in the output but skipped when scoring, as
+        fit_word_lm() skips it in the training answers.
+        """
         keys = [[split_target_token(s)[1] for s, _ in opts] for opts in slots]
-        scores = np.array([e for _, e in slots[0]]) + self.lm_weight * self.word_lm.logp([START], keys[0], self.lm_smoothing)[0]
+        scored = [t for t, k in enumerate(keys) if any(k)]
+        chosen = [opts[0][0] for opts in slots]
+        if not scored:
+            return chosen
+        first = scored[0]
+        scores = (np.array([e for _, e in slots[first]])
+                  + self.lm_weight * self.word_lm.logp([START], keys[first], self.lm_smoothing)[0])
         back = []
-        for t in range(1, len(slots)):
-            trans = scores[:, None] + self.lm_weight * self.word_lm.logp(keys[t - 1], keys[t], self.lm_smoothing)
+        for prev, t in zip(scored, scored[1:]):
+            trans = scores[:, None] + self.lm_weight * self.word_lm.logp(keys[prev], keys[t], self.lm_smoothing)
             arg = trans.argmax(axis=0)                       # first maximum = lowest index
             scores = trans[arg, np.arange(len(slots[t]))] + np.array([e for _, e in slots[t]])
             back.append(arg)
         j = int(scores.argmax())
-        path = [j]
-        for arg in reversed(back):
-            j = int(arg[j])
-            path.append(j)
-        return [slots[t][i][0] for t, i in enumerate(reversed(path))]
+        for t, arg in zip(reversed(scored), back[::-1] + [None]):
+            chosen[t] = slots[t][j][0]
+            if arg is not None:                              # step back to the previous word
+                j = int(arg[j])
+        return chosen
 
     def _line_keys(self, tokens: Sequence[str]) -> List[str]:
         """Dictionary keys of a line's tokens (computed once per line)."""

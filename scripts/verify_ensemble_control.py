@@ -22,7 +22,7 @@ from src.preprocessing.noise import line_mask
 
 CONTROL = ROOT / "experiments/ensemble_m124_control.json"     # first control, still verifiable
 PREVIOUS = ROOT / "experiments/ensemble_m1234_control.json"   # M1234 with the E7 M1, 9.5288%
-CURRENT = ROOT / "experiments/ensemble_m1234_wordlm_control.json"  # M1 with word_lm, 9.4871%
+CURRENT = ROOT / "experiments/ensemble_m1234_wordlm_control.json"  # M1 with word_lm, 9.4868%
 
 
 def prediction_digest(ids, texts):

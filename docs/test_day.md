@@ -28,7 +28,7 @@ Use the real competition sample filename. The CLI checks its ID order and copies
 .venv\Scripts\python.exe scripts\predict.py --ensemble checkpoints\m1_f1_2026-12-15_wordlm checkpoints\m2_f3_2026-12-12_full checkpoints\m3_f3f4_2026-12-12_full checkpoints\m4_f3_2026-12-12_full --input data\raw\test.csv --sample data\raw\sample_submission.csv --output submissions\solution.csv
 ```
 
-The CLI order is **M1, M2, M3, M4**. The four inputs select the [9.4871% weighted control](ensemble_m3_screen.md#frozen-control-m1234_weighted_wordlm_v1). M1 is the [word_lm build](m1_word_lm.md): its folder also needs `word_lm.npz`, and the loader refuses it without. With the E7 M1 `m1_f1_2026-12-14_official` instead, the same rule gives the previous 9.5288% control.
+The CLI order is **M1, M2, M3, M4**. The four inputs select the [9.4868% weighted control](ensemble_m3_screen.md#frozen-control-m1234_weighted_wordlm_v1). M1 is the [word_lm build](m1_word_lm.md): its folder also needs `word_lm.npz`, and the loader refuses it without. With the E7 M1 `m1_f1_2026-12-14_official` instead, the same rule gives the previous 9.5288% control.
 
 | Input | Decoder | Weight |
 |---|---|---:|
@@ -96,7 +96,7 @@ assert m["cer"] <= spec["metrics"]["cer"] + 0.0005, "CER more than 0.05 points a
 An exact digest is the best outcome, but a few changed rows from GPU batching
 are expected. Investigate the decoder settings and checkpoints before using
 the pipeline on competition data if CER is more than 0.05 points above
-9.4871%. Repeat with the same cache to test resume.
+9.4868%. Repeat with the same cache to test resume.
 
 ### Replay existing predictions
 

@@ -32,12 +32,18 @@ from src.models.ngram_baseline import NgramBaseline, count_word_pairs  # noqa: E
 COPIED = ("dictionary", "attach_words", "context_rules", "digit_words", "number_followers", "mapper")
 
 
-def answer_lines(path: Path):
-    """Every line of the Egyptian answers in rows_train, in file order."""
+def answer_lines(path: Path, only_ids: "set | None" = None):
+    """
+    Every line of the Egyptian answers in rows_train, in file order. With
+    only_ids, only the rows whose ID is in the set (the tuning rows, so a
+    --tune build never sees the rest of the training data).
+    """
     source = pq.ParquetFile(path)
     for i in range(source.num_row_groups):
-        for text in source.read_row_group(i, columns=["Egyptian"])["Egyptian"].to_pylist():
-            yield from text.split("\n")
+        group = source.read_row_group(i, columns=["ID", "Egyptian"])
+        for rid, text in zip(group["ID"].to_pylist(), group["Egyptian"].to_pylist()):
+            if only_ids is None or rid in only_ids:
+                yield from text.split("\n")
 
 
 def main(argv=None) -> int:

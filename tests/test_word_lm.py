@@ -2,6 +2,7 @@
 
 from collections import Counter
 
+import numpy as np
 import pytest
 
 from src.inference.submission import checkpoint_key
@@ -83,3 +84,31 @@ def test_save_load_and_checkpoint_key(tmp_path):
         checkpoint_key(tmp_path / "m1", "ngram_baseline")
     with pytest.raises(FileNotFoundError, match="word_lm"):
         NgramBaseline.load(tmp_path / "m1")
+
+
+def test_probabilities_stay_normalised_after_pruning():
+    lines = ["أ ب", "أ ب", "أ ج", "ب ج", "ب ج", "ج", "أ ب ج"]
+    lm = WordLM.build(lines, min_pair_count=2)
+    words = ["أ", "ب", "ج"]
+    p_uni = lm.unigram(words)
+    for v in ["<s>"] + words:
+        kept = sum(lm.pair_count(v, w) for w in words)
+        assert lm.context_count(v) == kept                  # rare pairs are out of the total too
+        total = float(np.exp(lm.logp([v], words, 2.0)).sum())
+        assert total == pytest.approx((kept + 2.0 * p_uni.sum()) / (kept + 2.0))
+    assert lm.context_count("أ") < lm.count("أ")             # "أ ج" was dropped
+
+
+def test_standalone_punctuation_keeps_the_context():
+    plain = model(weight=None).predict(["ana , 3ayz", "ana . ray7"])
+    assert model().predict(["ana , 3ayz", "ana . ray7"]) == [plain[0].replace("انا", "أنا", 1), plain[1]]
+
+
+def test_tune_builds_read_only_the_tuning_rows(tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from scripts.add_word_lm import answer_lines
+    path = tmp_path / "rows_train.parquet"
+    pq.write_table(pa.table({"ID": [1, 2, 3], "Egyptian": ["أ ب\nج", "د", "ه و"]}), path)
+    assert list(answer_lines(path)) == ["أ ب", "ج", "د", "ه و"]
+    assert list(answer_lines(path, {1, 3})) == ["أ ب", "ج", "ه و"]

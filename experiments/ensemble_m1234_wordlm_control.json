@@ -35,17 +35,17 @@
     {
       "model": "M1",
       "path": "m1_f1_2026-12-15_wordlm_predictions.parquet",
-      "prediction_sha256": "802a5c35ae76c5247fe80d7856e0a956bf2fcf63872b1276486619a97c8aea9f"
+      "prediction_sha256": "a3c30965780279a5c07e0ad2ec2c5a5b92fd465eb60d1931dd8afef8cfed7fcc"
     }
   ],
-  "prediction_sha256": "8f9af1f84cb79f202aedbd639ca6520be761f39a6ed48a286bcd9fdb408a0c51",
+  "prediction_sha256": "953d824368fa447d75831018f6065f2c232edf215519130aa8f09aba29b43e16",
   "metrics": {
-    "cer": 0.09487145855879536,
-    "wer": 0.18292056482785454,
+    "cer": 0.09486780065246597,
+    "wer": 0.18290116125289904,
     "exact_match": 0.001034126163391934,
-    "char_errors": 544656,
+    "char_errors": 544635,
     "reference_characters": 5740989,
-    "word_errors": 179116,
+    "word_errors": 179097,
     "reference_words": 979201,
     "exact_matches": 3,
     "rows": 2901

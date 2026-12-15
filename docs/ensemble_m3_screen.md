@@ -6,7 +6,7 @@ words, and matched three whole documents exactly. The comparison used saved
 outputs and no retraining. It is frozen as the new comparison control,
 **m1234_weighted_v1**, replacing M124 for future experiments (see below).
 The same rule with the [word_lm M1](m1_word_lm.md) is the current control,
-**m1234_weighted_wordlm_v1** at 9.4871%.
+**m1234_weighted_wordlm_v1** at 9.4868%.
 
 | Candidate | Global CER | WER | Test-like CER | Matched CER | Untouched CER |
 |---|---:|---:|---:|---:|---:|
@@ -68,7 +68,7 @@ rule, weights, guard and the M2, M3 and M4 inputs, and replaces only M1 with
 | Control | Global CER | WER | Test-like CER | Matched CER | Untouched CER | Char errors |
 |---|---:|---:|---:|---:|---:|---:|
 | m1234_weighted_v1 | 9.5288% | 18.4464% | 7.039% | 4.208% | 7.950% | 547,049 |
-| **m1234_weighted_wordlm_v1** | **9.4871%** | **18.2921%** | **6.999%** | **4.168%** | **7.912%** | **544,656** |
+| **m1234_weighted_wordlm_v1** | **9.4868%** | **18.2901%** | **6.998%** | **4.168%** | **7.911%** | **544,635** |
 
 `python scripts/verify_ensemble_control.py` checks this control; pass
 `--control experiments/ensemble_m1234_control.json` for the previous one.
