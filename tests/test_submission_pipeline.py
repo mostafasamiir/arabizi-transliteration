@@ -49,7 +49,7 @@ def test_replay_and_atomic_validation(tmp_path):
     paths = [tmp_path / f"{model}.parquet" for model in ("m1", "m2", "m4")]
     output = tmp_path / "answer.csv"
     args = ["--input", str(source), "--output", str(output), "--columns", "id,arabic",
-            "--legacy-m124", "--from-parquet", *map(str, paths)]
+            "--dev-multiline", "--legacy-m124", "--from-parquet", *map(str, paths)]
 
     def save(pred):
         for path in paths:
@@ -71,6 +71,28 @@ def test_invalid_blank_positions_even_with_equal_line_count(tmp_path):
     path = tmp_path / "result.csv"
     path.write_text('ID,Egyptian\n1,"أ\nب\n"\n', encoding="utf-8")
     assert not check_submission(path, [1], ["a\n\nb"])
+
+
+def test_competition_csv_flattens_only_after_prediction(tmp_path, monkeypatch):
+    from scripts.predict import write_submission
+    source = tmp_path / "test.csv"
+    source.write_text("ID,Franco\n007,ana enta\n", encoding="utf-8")
+    sample = tmp_path / "sample_submission.csv"
+    sample.write_text("ID,Egyptian\n007,placeholder\n", encoding="utf-8")
+    out = tmp_path / "solution.csv"
+    prediction = "أنا\r\n\n انت\u2028تمام\r"
+    predictor = Mock()
+    predictor.predict.return_value = [prediction]
+    monkeypatch.setattr(Predictor, "load", lambda *args, **kwargs: predictor)
+    args = ["--checkpoint", "m1", "--input", str(source), "--sample", str(sample),
+            "--output", str(out)]
+    assert main(args) == 0
+    assert out.read_text(encoding="utf-8").splitlines() == ["ID,Egyptian", "007,أنا انت تمام"]
+    write_submission(out, ["007"], [prediction])
+    assert not check_submission(out, ["007"], ["ana enta"], single_line=True)
+    sample.write_text("id,arabic\n007,placeholder\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        main(args)
 
 
 def test_sample_header_checks_exact_ids(tmp_path):
@@ -209,7 +231,8 @@ def test_real_checkpoint_loaders(tmp_path, data_dir):
     sample.write_text("id,arabic\n007,\n2,\n", encoding="utf-8")
     output = tmp_path / "solution.csv"
     args = ["--ensemble", *map(str, folders), "--input", str(source), "--sample", str(sample),
-            "--output", str(output), "--cache-dir", str(tmp_path / "cache"), "--device", "cpu"]
+            "--output", str(output), "--cache-dir", str(tmp_path / "cache"), "--device", "cpu",
+            "--dev-multiline"]
     assert main(args + ["--legacy-m124"]) == 0
     assert check_submission(output, *read_test(source), columns=("id", "arabic"))
     with pytest.raises(ValueError, match="expected"):

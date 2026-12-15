@@ -102,7 +102,7 @@ def test_predict_script_writes_a_checked_submission(data_dir, tmp_path):
     from pathlib import Path
     make_model(data_dir).save(tmp_path / "m4")
     test_csv = tmp_path / "test.csv"
-    # BOM + a line break inside a quoted field, like the real test.csv
+    # Even legacy multiline inputs must produce one physical row per ID.
     test_csv.write_text('﻿ID,Franco\n1,"ana bet\nenta kbir"\n2,w da\n', encoding="utf-8")
     out = tmp_path / "sub.csv"
     root = Path(__file__).resolve().parents[1]
@@ -110,7 +110,8 @@ def test_predict_script_writes_a_checked_submission(data_dir, tmp_path):
                              str(tmp_path / "m4"), "--input", str(test_csv), "--output", str(out),
                              "--greedy", "--device", "cpu"], capture_output=True, text=True)
     assert "[PASS] same IDs in the same order" in result.stdout, result.stdout + result.stderr
-    assert "[PASS] same number of lines per row" in result.stdout
+    assert "[PASS] single-line predictions" in result.stdout
+    assert len(out.read_text(encoding="utf-8").splitlines()) == 3
     rows = list(csv.reader(open(out, encoding="utf-8", newline="")))
     assert rows[0] == ["ID", "Egyptian"] and [r[0] for r in rows[1:]] == ["1", "2"]
 

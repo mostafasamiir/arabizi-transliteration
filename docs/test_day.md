@@ -1,33 +1,31 @@
-# Test day: testset.csv → solution.csv → Kaggle
+# Test day: test.csv → solution.csv → Kaggle
 
-Based on the course's competition notes. Rehearsed on 2026-12-14 with dev data
-shaped like the test file (`id,franco` header, raw Franco, 2,901 rows, 2,836 of
-them multi-line). All checks passed, and M1 took 9 seconds.
+The competition supplies `test.csv` with `ID,Franco` and a sample with
+`ID,Egyptian`. Use only the supplied project data. Preserve the Egyptian
+dialect. Global CER determines ranking. WER and exact matches are diagnostics.
 
 ## Rules that change what we do
 
 | Rule | What it means for us |
 | :-- | :-- |
-| No training on the test set (grade 0) | `testset.csv` is only ever an input to `predict.py`. No fitting, no tuning, no error analysis, and no looking at the rows to pick a model. |
+| No training on the test set (grade 0) | `test.csv` is only ever an input to `predict.py`. No fitting, no tuning, no error analysis, and no looking at the rows to pick a model. |
 | Leaderboard during the competition = part of the test | Don't chase the public score. Choose the model by **dev** CER, as we always have. Final ranking uses 100% of the test. |
-| Same id, same spaces and line formatting per row | `predict.py` checks ids, order, row count, and **the line count and blank-line positions per row against the cleaned test row** (lines that cleaning empties, like emoji-only ones, stay blank). Use it, and don't edit the CSV by hand or in Excel. |
+| Single-line text | Preserve IDs and order. Join output lines with a space after voting. The final CSV contains one physical line per row. |
 | The email in the doc must be logged in on Kaggle | Each member: open Kaggle in your browser and confirm the account email before the competition starts. |
 
 ## Frozen M1234 submission
 
-Emoji-only lines become blank under P5. Voting and CSV validation preserve their
-positions, including leading and trailing lines. A blank prediction is valid
-only when the entire cleaned source is blank and the line count matches.
-The file as a whole must still contain readable Arabic. After the header,
-both input and sample readers skip blank physical records. Blank lines inside
-quoted fields remain part of the document.
+Use `--dev-multiline` only for frozen development comparisons. The dev
+control preserves line positions, including lines emptied by emoji removal.
+Competition mode flattens predictions after decoding and voting. The cache
+and internal predictions retain the original document structure.
 
 Run from the repository root with the team environment. Download the four trained model folders into private storage. M1 needs `config.yaml` and `weights.json`. All three neural folders need `config.yaml`, `weights.pt`, `vocab_franco.json` and `vocab_arabic.json`. M3 also needs `vocab_words.json` for F4. Use the exact trained runs below. The loaders check model families and key settings, but cannot certify the training run from its folder name.
 
 Use the real competition sample filename. The CLI checks its ID order and copies its exact two column names. Without a sample use `--columns` with the published header. The independent default remains `ID,Egyptian`.
 
 ```powershell
-.venv\Scripts\python.exe scripts\predict.py --ensemble checkpoints\m1_f1_2026-12-14_official checkpoints\m2_f3_2026-12-12_full checkpoints\m3_f3f4_2026-12-12_full checkpoints\m4_f3_2026-12-12_full --input data\raw\testset.csv --sample data\raw\sample_submission.csv --output submissions\solution.csv
+.venv\Scripts\python.exe scripts\predict.py --ensemble checkpoints\m1_f1_2026-12-14_official checkpoints\m2_f3_2026-12-12_full checkpoints\m3_f3f4_2026-12-12_full checkpoints\m4_f3_2026-12-12_full --input data\raw\test.csv --sample data\raw\sample_submission.csv --output submissions\solution.csv
 ```
 
 The CLI order is **M1, M2, M3, M4**. The four inputs select the [9.5288% weighted control](ensemble_m3_screen.md).
@@ -80,7 +78,7 @@ with source.open("w", encoding="utf-8", newline="") as f:
     writer.writerow(["id", "franco"])
     writer.writerows(zip(dev["ID"], dev["Franco_clean"]))
 start = time.monotonic()
-status = main(["--ensemble", *map(str, folders), "--input", str(source),
+status = main(["--dev-multiline", "--ensemble", *map(str, folders), "--input", str(source),
                "--output", str(output), "--columns", "id,arabic", "--device", "cuda",
                "--cache-dir", str(run / "cache")])
 assert status == 0
@@ -105,19 +103,18 @@ the pipeline on competition data if CER is more than 0.05 points above
 For a rehearsal, create `submissions/dev_rehearsal_m1234/paired.csv`, a two-column CSV with the header `id,franco`, the frozen dev IDs and `Franco_clean` text in order. The Kaggle cell above writes the same file. Keep it separate from competition input. Use the four corresponding prediction Parquets in M1, M2, M3, M4 order. The reader checks every ID and source string and reads only ID, Franco and Predicted. The caller is responsible for selecting the right models and decoders.
 
 ```powershell
-.venv\Scripts\python.exe scripts\predict.py --from-parquet experiments\results\m1_f1_2026-12-14_official_predictions.parquet experiments\results\m2_paired_handoff\m2_f3_2026-12-14_full-beam4top16_predictions.parquet experiments\results\m3_paired_handoff\m3_f3f4_2026-12-12_full-bounded_predictions.parquet experiments\results\m4_paired_handoff\m4_f3_2026-12-14_paired_predictions.parquet --input submissions\dev_rehearsal_m1234\paired.csv --output submissions\dev_rehearsal_m1234\m1234.csv --columns id,arabic
+.venv\Scripts\python.exe scripts\predict.py --dev-multiline --from-parquet experiments\results\m1_f1_2026-12-14_official_predictions.parquet experiments\results\m2_paired_handoff\m2_f3_2026-12-14_full-beam4top16_predictions.parquet experiments\results\m3_paired_handoff\m3_f3f4_2026-12-12_full-bounded_predictions.parquet experiments\results\m4_paired_handoff\m4_f3_2026-12-14_paired_predictions.parquet --input submissions\dev_rehearsal_m1234\paired.csv --output submissions\dev_rehearsal_m1234\m1234.csv --columns id,arabic
 ```
 
 ## Single-model backup and submission checklist
 
-1. **Download** `testset.csv` from the competition's Data tab into
-   `data/raw/testset.csv`. That folder is git-ignored, so never commit it.
-2. **Read the expected header** from the sample submission on the Data tab, if
-   there is one (e.g. `id,arabic`). It goes into `--columns` exactly as written.
+1. **Download** `test.csv` from the competition's Data tab into
+   `data/raw/test.csv`. That folder is git-ignored, so never commit it.
+2. **Download** `sample_submission.csv` into `data/raw/` to verify ID order and the exact `ID,Egyptian` header.
 3. **Predict** with the team's chosen checkpoint:
 
    ```powershell
-   .venv\Scripts\python.exe scripts\predict.py --checkpoint checkpoints\<chosen_run> --input data\raw\testset.csv --output submissions\solution.csv --columns id,arabic
+   .venv\Scripts\python.exe scripts\predict.py --checkpoint checkpoints\<chosen_run> --input data\raw\test.csv --output submissions\solution.csv --sample data\raw\sample_submission.csv
    ```
 
    M1 needs no GPU. Standalone M2 retains its greedy default. Pass
@@ -137,7 +134,7 @@ For a rehearsal, create `submissions/dev_rehearsal_m1234/paired.csv`, a two-colu
 - the same number of rows as the test file
 - the same ids, in the same order
 - blank predictions only for sources with no content after cleaning
-- the same number of lines and positions of blank lines as the source
+- single-line Egyptian predictions for the competition
 - Arabic-Indic digits and the project punctuation conversions
 - the Arabic text is readable (UTF-8)
 
@@ -145,4 +142,4 @@ The original M1 rehearsal also confirmed:
 - no double spaces, and no leading or trailing spaces on a line
 - the FAQ symbols written in Arabic form (`، ؛ ؟ ٪`)
 
-The file is UTF-8 without a BOM. Fields that contain line breaks are quoted.
+The competition file is UTF-8 without a BOM. Only dev replay retains embedded line breaks.
