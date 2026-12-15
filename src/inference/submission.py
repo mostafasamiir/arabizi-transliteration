@@ -1,4 +1,4 @@
-"""Resumable inference for the frozen M1 E7, M2 F3 and M4 F3 ensemble."""
+"""Resumable M1234 weighted inference and legacy M124 replay."""
 import hashlib
 import json
 import os
@@ -8,11 +8,12 @@ from tempfile import NamedTemporaryFile
 
 import yaml
 
-from src.inference.consensus import guarded_vote
+from src.inference.consensus import guarded_vote, weighted_guarded_vote
 from src.preprocessing.cleaner import clean_franco
 from src.inference.predictor import Predictor, best_device, model_type
 
 NAMES = ("ngram_baseline", "bilstm_ctc", "transformer")
+WEIGHTED_NAMES = ("ngram_baseline", "bilstm_ctc", "seq2seq_attention", "transformer")
 NEURAL_FILES = ("config.yaml", "weights.pt", "vocab_franco.json", "vocab_arabic.json")
 
 
@@ -29,6 +30,11 @@ def checkpoint_key(folder, expected):
             raise ValueError(f"{folder}: expected M1 E7 (6, 240000)")
     elif expected == "bilstm_ctc" and cfg["model"].get("feature", "embedding") != "embedding":
         raise ValueError(f"{folder}: expected the F3 embedding checkpoint")
+    elif expected == "seq2seq_attention":
+        if (cfg["model"].get("feature", "embedding") != "embedding"
+                or cfg["model"].get("word_features", True) is not True or cfg["model"].get("char2word")):
+            raise ValueError(f"{folder}: expected M3 F3+F4 (embedding, word features, no char2word)")
+        files = NEURAL_FILES + ("vocab_words.json",)
     h = hashlib.sha256()
     for name in files:
         path = folder / name
@@ -79,9 +85,11 @@ def _predict_cached(folder, name, mode, ids, rows, cache, settings, batch_size, 
         if not cached:
             if predictor is None:
                 predictor = Predictor.load(folder, device=device, decode=mode)
-                if name == "transformer" and mode == "beam":
+                if mode == "beam":
                     predictor.model.beam_size = 5
                     predictor.model.length_penalty = 0.6
+                    if name == "seq2seq_attention":
+                        predictor.model.beam_stop = "bounded"
             texts = predictor.predict(chunk, batch_size=batch_size)
             if len(texts) != len(chunk) or not all(isinstance(x, str) for x in texts):
                 raise ValueError(f"{name}: invalid predictions starting at row {i}")
@@ -94,20 +102,23 @@ def _predict_cached(folder, name, mode, ids, rows, cache, settings, batch_size, 
 
 def from_checkpoints(folders, ids, rows, *, cache, batch_size=64, block_rows=128,
                      device=None, m2_decode="prefix_beam", greedy=False):
-    if len(folders) != 3 or batch_size < 1 or block_rows < 1:
-        raise ValueError("Expected three checkpoints and positive batch and block sizes")
+    if len(folders) not in (3, 4) or batch_size < 1 or block_rows < 1:
+        raise ValueError("Expected three or four checkpoints and positive batch and block sizes")
+    if len(ids) != len(rows):
+        raise ValueError("Expected one ID per input row")
     if m2_decode not in ("prefix_beam", "greedy"):
         raise ValueError("Invalid M2 decoder")
     device = device or best_device()
-    modes = (None, "greedy" if greedy else m2_decode, "greedy" if greedy else "beam")
-    keys = [checkpoint_key(folder, name) for folder, name in zip(folders, NAMES)]
+    names = WEIGHTED_NAMES if len(folders) == 4 else NAMES
+    modes = (None, "greedy" if greedy else m2_decode) + ("greedy" if greedy else "beam",) * (len(names) - 2)
+    keys = [checkpoint_key(folder, name) for folder, name in zip(folders, names)]
     # Invalidate caches after changes to preprocessing, feature, model or inference code.
     src = Path(__file__).resolve().parents[1]
     code = _digest([hashlib.sha256(p.read_bytes()).hexdigest()
                     for sub in ("preprocessing", "features", "models", "inference")
                     for p in sorted((src / sub).glob("*.py"))])
     predictions = []
-    for folder, name, mode, key in zip(folders, NAMES, modes, keys):
+    for folder, name, mode, key in zip(folders, names, modes, keys):
         settings = [code, key, mode, batch_size, str(device)]
         predictions.append(_predict_cached(folder, name, mode, ids, rows, cache, settings,
                                            batch_size, block_rows, device))
@@ -134,9 +145,13 @@ def layout_source(source):
 
 
 def combine_predictions(ids, rows, predictions):
-    if (len(predictions) != 3 or len(ids) != len(rows)
+    if (len(predictions) not in (3, 4) or len(ids) != len(rows)
             or any(len(p) != len(rows) for p in predictions)):
-        raise ValueError("M1, M2 and M4 must each predict every input row")
+        raise ValueError("M1, M2, optional M3 and M4 must each predict every input row")
+    if len(predictions) == 4:
+        m1, m2, m3, m4 = predictions
+        return [weighted_guarded_vote(layout_source(source), [b, c, d, a], row_id=row_id)
+                for row_id, source, a, b, c, d in zip(ids, rows, m1, m2, m3, m4)]
     m1, m2, m4 = predictions
     return [guarded_vote(layout_source(source), [b, c, a], row_id=row_id)
             for row_id, source, a, b, c in zip(ids, rows, m1, m2, m4)]

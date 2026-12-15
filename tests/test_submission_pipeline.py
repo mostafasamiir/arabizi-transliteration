@@ -49,7 +49,7 @@ def test_replay_and_atomic_validation(tmp_path):
     paths = [tmp_path / f"{model}.parquet" for model in ("m1", "m2", "m4")]
     output = tmp_path / "answer.csv"
     args = ["--input", str(source), "--output", str(output), "--columns", "id,arabic",
-            "--from-parquet", *map(str, paths)]
+            "--legacy-m124", "--from-parquet", *map(str, paths)]
 
     def save(pred):
         for path in paths:
@@ -127,6 +127,59 @@ def test_resume_and_cache_invalidation(tmp_path, monkeypatch):
     assert len(calls) == 15
 
 
+def test_weighted_replay_order_guard_and_layout(tmp_path):
+    source = tmp_path / "input.csv"
+    source.write_text("id,franco\n007,ana\n008,ana\n009,ana\n", encoding="utf-8")
+    ids, rows = read_test(source)
+    base = "ا" * 100
+    small = "ب" + base[1:]
+    large = "ب" * 5 + base[5:]
+    paths = []
+    for i, values in enumerate(([base, base, base], [base, base, ""],
+                                [small, large, small], [small, large, large])):
+        path = tmp_path / f"{i}.parquet"
+        pq.write_table(pa.table(dict(ID=ids, Franco=rows, Predicted=values)), path)
+        paths.append(str(path))
+    out = tmp_path / "out.csv"
+    args = ["--input", str(source), "--output", str(out), "--from-parquet"]
+    assert main(args + paths) == 0
+    with out.open(encoding="utf-8", newline="") as f:
+        assert list(csv.reader(f))[1:] == [["007", small], ["008", base], ["009", small]]
+    with pytest.raises(SystemExit):
+        main(args + paths[:2])
+    with pytest.raises(SystemExit):              # M1 M2 M3 without M4: never a silent M124
+        main(args + paths[:3])
+    assert main(args + paths[:3] + ["--legacy-m124"]) == 0
+    with pytest.raises(SystemExit):
+        main(args + paths + ["--legacy-m124"])
+
+
+def test_four_model_cache_and_bounded_decode(tmp_path, monkeypatch):
+    import src.inference.submission as s
+    monkeypatch.setattr(s, "checkpoint_key", lambda folder, name: name)
+    loaded = {}
+    def load(folder, device, decode):
+        p = Mock()
+        p.predict.return_value = ["أنا"]
+        loaded[folder] = (p, decode)
+        return p
+    monkeypatch.setattr(Predictor, "load", load)
+    def run(**kwargs):
+        return from_checkpoints(s.WEIGHTED_NAMES, ["1"], ["ana"], cache=tmp_path,
+                                device="cpu", **kwargs)
+    assert run() == ["أنا"]
+    m3, mode = loaded["seq2seq_attention"]
+    assert (mode, m3.model.beam_size, m3.model.length_penalty, m3.model.beam_stop) == (
+        "beam", 5, 0.6, "bounded")
+    loaded.clear()
+    run(m2_decode="greedy")
+    assert list(loaded) == ["bilstm_ctc"]
+    loaded.clear()
+    run(greedy=True)
+    assert {k: mode for k, (_, mode) in loaded.items()} == {
+        "seq2seq_attention": "greedy", "transformer": "greedy"}
+
+
 def test_real_checkpoint_loaders(tmp_path, data_dir):
     torch = pytest.importorskip("torch")
     from src.features.vocab import CharVocab
@@ -157,10 +210,31 @@ def test_real_checkpoint_loaders(tmp_path, data_dir):
     output = tmp_path / "solution.csv"
     args = ["--ensemble", *map(str, folders), "--input", str(source), "--sample", str(sample),
             "--output", str(output), "--cache-dir", str(tmp_path / "cache"), "--device", "cpu"]
-    assert main(args) == 0
+    assert main(args + ["--legacy-m124"]) == 0
     assert check_submission(output, *read_test(source), columns=("id", "arabic"))
     with pytest.raises(ValueError, match="expected"):
         from_checkpoints(folders[::-1], ["1"], ["ana"], cache=tmp_path / "cache")
+
+    from src.features.word_features import WordVocab
+    from src.inference.submission import checkpoint_key
+    from src.models.seq2seq_attention import Seq2SeqAttention
+    words = WordVocab.from_train_chunks(data_dir, min_freq=1, log=None)
+    three = Seq2SeqAttention(fr, ar, {"model": {"name": "seq2seq_attention", "hidden_size": 8,
+        "num_layers": 1, "decoder_hidden_size": 8, "embedding_dim": 8, "target_embedding_dim": 8},
+        "evaluation": {"decode": "greedy", "beam_stop": "k_finished"}}, word_vocab=words)
+    folder = tmp_path / "m3"
+    three.save(folder)
+    args.insert(3, str(folder))
+    assert main(args) == 0
+    assert main(args + ["--greedy"]) == 0
+    vocab = folder / "vocab_words.json"
+    key = checkpoint_key(folder, "seq2seq_attention")
+    with vocab.open("a", encoding="utf-8") as f:
+        f.write("\n")
+    assert checkpoint_key(folder, "seq2seq_attention") != key
+    vocab.rename(folder / "missing.json")
+    with pytest.raises(FileNotFoundError, match="vocab_words"):
+        main(args)
 
 
 def test_sample_skips_blank_records_but_keeps_real_rows(tmp_path):
@@ -201,3 +275,13 @@ def test_malformed_csv_reports_its_line(tmp_path):
     path.write_text('id,franco\n1,a\n2,"ana"enta\n', encoding="utf-8")
     with pytest.raises(ValueError, match="line 3"):
         read_test(path)
+
+
+def test_m3_slot_requires_f3_embedding(tmp_path):
+    from src.inference.submission import checkpoint_key
+    folder = tmp_path / "m3"
+    folder.mkdir()
+    (folder / "config.yaml").write_text(
+        "model:\n  name: seq2seq_attention\n  feature: onehot\n  word_features: true\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="M3 F3"):
+        checkpoint_key(folder, "seq2seq_attention")
