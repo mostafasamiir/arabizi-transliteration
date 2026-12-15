@@ -89,8 +89,9 @@ def _read_dev(data_dir: Path, split: str) -> tuple[list[int], list[str], list[st
 # M2, the checkpoint's config.yaml for M3/M4 (beam 5, length penalty 0.6,
 # INTERFACES §7.1). A flag only changes the loaded model in memory, never the
 # checkpoint folder, and the results JSON records what really ran ("decoding").
-DECODER_FLAGS = ("decode", "beam_size", "length_penalty", "beam_stop", "beam_width", "beam_top_k")
-M2_ONLY = ("beam_width", "beam_top_k")                       # CTC prefix beam (Member 2)
+DECODER_FLAGS = ("decode", "beam_size", "length_penalty", "beam_stop", "beam_width", "beam_top_k",
+                 "char_lm", "lm_weight")
+M2_ONLY = ("beam_width", "beam_top_k", "char_lm", "lm_weight")  # CTC prefix beam (Member 2)
 SEQ2SEQ_ONLY = ("beam_size", "length_penalty", "beam_stop")  # M3/M4 beam search
 
 
@@ -140,6 +141,12 @@ def _predict(model_name: str, checkpoint: Path, config: dict, rows: list[str], b
                              f"{', '.join(map(_flag, wrong)) or '--decode beam'} does not apply")
         from src.models.bilstm_ctc import BiLSTMCTC
         model = BiLSTMCTC.load(checkpoint, map_location="cuda" if _cuda_available() else "cpu")
+        lm_path = flags.get("char_lm")
+        lm_weight = flags.get("lm_weight")
+        if lm_path is not None and (decode != "prefix_beam" or lm_weight is None):
+            raise ValueError("--char-lm requires --decode prefix_beam and --lm-weight")
+        if lm_weight is not None and lm_path is None:
+            raise ValueError("--lm-weight requires --char-lm")
         start = time.perf_counter()
         if decode in (None, "greedy"):
             used.update(method="greedy")
@@ -147,8 +154,14 @@ def _predict(model_name: str, checkpoint: Path, config: dict, rows: list[str], b
         else:
             width, top_k = flags.get("beam_width", 4), flags.get("beam_top_k")
             used.update(method="ctc_prefix_beam", beam_width=width, top_nonblank_per_frame=top_k)
+            predict_options = {}
+            if lm_path is not None:
+                from src.features.char_ngram_lm import CharNgramLM
+                lm = CharNgramLM.load(lm_path, vocab_tokens=model.arabic_vocab.tokens)
+                predict_options.update(lm=lm, lm_weight=float(lm_weight))
+                used.update(char_lm=str(lm_path), lm_order=lm.order, lm_weight=float(lm_weight))
             predictions = model.predict(rows, batch_size=batch_size, decode=decode,
-                                        beam_width=width, token_top_k=top_k)
+                                        beam_width=width, token_top_k=top_k, **predict_options)
         elapsed = time.perf_counter() - start
         return (predictions, elapsed) if return_timing else predictions
     wrong = [k for k in M2_ONLY if k in flags]
@@ -211,6 +224,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--beam-width", type=int, help="M2 prefix beam width (default 4)")
     parser.add_argument("--beam-top-k", type=int,
                         help="M2: optional top nonblank labels per frame; blank is always included")
+    parser.add_argument("--char-lm", type=Path, help="M2 Arabic target character n-gram LM")
+    parser.add_argument("--lm-weight", type=float,
+                        help="M2 shallow-fusion weight; tune on dev_small only")
     parser.add_argument("--beam-size", type=int, help="M3/M4 beam size")
     parser.add_argument("--length-penalty", type=float, help="M3/M4 GNMT length penalty alpha")
     parser.add_argument("--beam-stop", choices=("k_finished", "bounded"), help="M3 only")
@@ -225,6 +241,12 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError("training steps/time must be nonnegative and batch size positive")
     if any(v is not None and v < 1 for v in (args.beam_width, args.beam_top_k, args.beam_size)):
         raise ValueError("beam width, beam top-k and beam size must be positive")
+    if args.lm_weight is not None and args.lm_weight < 0:
+        raise ValueError("LM weight must be nonnegative")
+    if (args.char_lm is None) != (args.lm_weight is None):
+        raise ValueError("--char-lm and --lm-weight must be provided together")
+    if args.char_lm is not None and args.model != "M2":
+        raise ValueError("--char-lm is only supported for M2")
     config = yaml.safe_load(args.config.read_text(encoding="utf-8")) or {}
     root = args.data_dir or Path(config.get("data_dir", "data"))
     data_dir = root if root.is_absolute() else ROOT / root

@@ -139,6 +139,8 @@ def main(argv=None):
     parser.add_argument("--block-rows", type=int, default=128, help="ensemble recovery block size")
     parser.add_argument("--m2-decode", choices=("prefix_beam", "greedy"),
                         help="ensemble defaults to prefix beam 4 with top 16, single M2 defaults to greedy")
+    parser.add_argument("--m2-char-lm", type=Path, help="Arabic character LM for M2 prefix-beam decoding")
+    parser.add_argument("--m2-lm-weight", type=float, help="shallow-fusion weight selected on dev_small")
     parser.add_argument("--input", type=Path, default=ROOT / "data" / "raw" / "test.csv")
     parser.add_argument("--output", type=Path, help="default: submissions/<checkpoint name>_test.csv")
     schema = parser.add_mutually_exclusive_group()
@@ -168,6 +170,16 @@ def main(argv=None):
         parser.error("Saved predictions are already decoded")
     if args.greedy and args.m2_decode:
         parser.error("Choose --greedy for all models or --m2-decode for M2 alone")
+    if args.m2_char_lm is not None and (args.greedy or args.m2_decode != "prefix_beam"):
+        parser.error("--m2-char-lm requires --m2-decode prefix_beam")
+    if (args.m2_char_lm is None) != (args.m2_lm_weight is None):
+        parser.error("--m2-char-lm and --m2-lm-weight must be provided together")
+    if args.m2_lm_weight is not None and args.m2_lm_weight <= 0:
+        parser.error("--m2-lm-weight must be positive")
+    if args.m2_char_lm and args.from_parquet:
+        parser.error("saved predictions already include decoding; cannot add an LM")
+    if args.m2_char_lm and args.checkpoint and model_type(args.checkpoint) != "bilstm_ctc":
+        parser.error("--m2-char-lm requires an M2 checkpoint")
     if args.checkpoint and args.m2_decode and model_type(args.checkpoint) != "bilstm_ctc":
         parser.error("--m2-decode requires an M2 checkpoint")
     # A dev replay must never land on the competition file by default.
@@ -191,7 +203,8 @@ def main(argv=None):
     start = time.monotonic()
     if args.checkpoint:
         predictor = Predictor.load(args.checkpoint, device=args.device,
-                                   decode="greedy" if args.greedy else args.m2_decode)
+                                   decode="greedy" if args.greedy else args.m2_decode,
+                                   char_lm_path=args.m2_char_lm, lm_weight=args.m2_lm_weight or 0.0)
         print(f"  model: {predictor.name}")
         predictions = predictor.predict(franco, batch_size=args.batch_size)
     elif args.ensemble:
@@ -199,7 +212,8 @@ def main(argv=None):
         predictions = from_checkpoints(args.ensemble, ids, franco, cache=args.cache_dir,
                                        batch_size=args.batch_size, block_rows=args.block_rows,
                                        device=args.device, m2_decode=args.m2_decode or "prefix_beam",
-                                       greedy=args.greedy)
+                                       greedy=args.greedy, m2_char_lm=args.m2_char_lm,
+                                       m2_lm_weight=args.m2_lm_weight or 0.0)
     else:
         from src.inference.submission import from_parquet
         predictions = from_parquet(args.from_parquet, ids, franco)

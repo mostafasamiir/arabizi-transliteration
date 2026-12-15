@@ -166,3 +166,142 @@ Then locally:
 
 It writes `experiments/results/comparison/` with the tables and figures. Open
 `notebooks/04_model_comparison.ipynb` for the full comparison.
+
+---
+
+## 8. M2 follow-up experiments (Adam)
+
+These commands are for the M2 improvement branch. They use the frozen training
+chunks and the exact F3 checkpoint as a warm start. Warm starts copy model
+weights only, so each experiment gets a fresh optimizer and schedule. The
+original checkpoint stays untouched.
+
+### Cell 1 — get the branch and set paths
+
+Run this in a Kaggle notebook with the shared training dataset and your checkpoint
+dataset attached. Replace `CHECKPOINT_INPUT` with the Kaggle input mount path;
+under it, keep a folder named `m2_f3_2026-12-12_full` containing the four M2
+files (`config.yaml`, `weights.pt`, `vocab_franco.json`, `vocab_arabic.json`).
+
+```python
+!git clone -q -b m2/improvements-2026-12-15 https://github.com/mostafasamiir/arabizi-transliteration.git
+%cd /kaggle/working/arabizi-transliteration
+!git log --oneline -1
+DATA = "/kaggle/input/datasets/ali0sama/arabizi-team-data"
+BASE = "/kaggle/input/CHECKPOINT_INPUT/m2_f3_2026-12-12_full"
+```
+
+If the repo is private, use the GitHub-token clone instructions in Cell 1 above,
+substituting branch `m2/improvements-2026-12-15`.
+
+### Cell 2 — verify files and run tests
+
+```python
+from pathlib import Path
+DATA = Path(DATA)
+BASE = Path(BASE)
+for p in [DATA / "processed/chunks_train.parquet",
+          DATA / "processed/rows_dev.parquet",
+          DATA / "processed/rows_dev_small.parquet",
+          DATA / "splits/train_ids.txt",
+          BASE / "config.yaml", BASE / "weights.pt",
+          BASE / "vocab_franco.json", BASE / "vocab_arabic.json"]:
+    print(("OK      " if p.is_file() else "MISSING ") + str(p))
+```
+
+```python
+!pip install -q rapidfuzz pyarrow
+!python -m pytest -q
+```
+
+Do not start a long training run until every input prints `OK` and tests pass.
+
+### Cell 3 — fine-tune the existing F3 checkpoint
+
+This is the priority experiment: 15,000 additional steps at learning rate
+0.0001, with dev-small checks every 5,000 steps. The best checkpoint is selected
+by global dev-small CER. The original checkpoint is not modified.
+
+```python
+RUN = "m2_f3_2026-12-15_finetune15k"
+!python scripts/train.py --config configs/bilstm_ctc_finetune.yaml --run-name {RUN} \
+    --train-data full --data-dir {DATA} --vocab-dir {BASE} --init-from {BASE} --max-time-min 690
+```
+
+Inspect `checkpoints/<RUN>/run_info.json` and `best.json`. If dev-small CER is
+still improving at step 15,000, continue this same run with
+`--resume --max-steps 30000` (or use `--resume-from` from saved Kaggle notebook
+output in a new session). Do not use a new run name for a resume.
+
+### Cell 4 — score the best fine-tuned model on full dev
+
+Use the actual best step and training minutes from `best.json` and
+`run_info.json` in place of the placeholders. This scores the same 2,901 dev
+rows with Franco_clean and global CER, and saves a JSON and predictions Parquet.
+
+```python
+!python scripts/evaluate.py --config checkpoints/{RUN}/config.yaml --checkpoint checkpoints/{RUN} \
+    --data-dir {DATA} --split dev --run-name {RUN} --owner Adam --model M2 --features f3-finetuned \
+    --train-data full --train-steps BEST_STEP --train-time-min TRAIN_MINUTES
+```
+
+### Cell 5 — architecture experiments, separately
+
+Start each experiment from the fine-tuned checkpoint. Each uses a separate run
+folder and changes only one listed architecture feature. Review the dev-small
+curve, then score promising best checkpoints using Cell 4.
+
+```python
+!python scripts/train.py --config configs/bilstm_ctc_framepos.yaml \
+    --run-name m2_f3_2026-12-15_framepos --train-data full --data-dir {DATA} \
+    --vocab-dir checkpoints/{RUN} --init-from checkpoints/{RUN} --max-time-min 690
+```
+
+```python
+!python scripts/train.py --config configs/bilstm_ctc_hidden384.yaml \
+    --run-name m2_f3_2026-12-15_hidden384 --train-data full --data-dir {DATA} \
+    --vocab-dir checkpoints/{RUN} --init-from checkpoints/{RUN} --max-time-min 690
+```
+
+```python
+!python scripts/train.py --config configs/bilstm_ctc_layers3.yaml \
+    --run-name m2_f3_2026-12-15_layers3 --train-data full --data-dir {DATA} \
+    --vocab-dir checkpoints/{RUN} --init-from checkpoints/{RUN} --max-time-min 690
+```
+
+### Cell 6 — build and tune the Arabic character LM
+
+Build the order-4 character model from Arabic targets in the official training
+chunks only. Choose its weight using dev-small, then do one full-dev comparison
+with the selected weight.
+
+```python
+LM = "checkpoints/arabic_char4.json.gz"
+!python scripts/build_char_lm.py --data-dir {DATA} --vocab-dir checkpoints/{RUN} \
+    --output {LM} --order 4 --alpha 0.1
+```
+
+Try the following weights on dev-small. Give each run a unique name. Only the
+LM weight changes; decoding remains beam width 4 with top 16 labels per frame.
+
+```python
+!python scripts/evaluate.py --config checkpoints/{RUN}/config.yaml --checkpoint checkpoints/{RUN} \
+    --data-dir {DATA} --split dev_small --run-name m2_f3_2026-12-15_lm025 --owner Adam \
+    --model M2 --features f3-finetuned --train-data full --train-steps BEST_STEP \
+    --train-time-min TRAIN_MINUTES --decode prefix_beam --beam-width 4 --beam-top-k 16 \
+    --char-lm {LM} --lm-weight 0.25
+```
+
+Repeat with names ending `_lm010`, `_lm050`, `_lm075` and weights `0.10`,
+`0.50`, `0.75`. After choosing on dev-small, run Cell 4 on full dev with the
+same `--decode prefix_beam --beam-width 4 --beam-top-k 16 --char-lm {LM}
+--lm-weight <chosen weight>` options. Run `scripts/score_test_like.py` on the
+resulting predictions Parquet for the matched and test-like CER views.
+
+### Cell 7 — files to share
+
+For every candidate that beats the current baseline, save its full-dev
+`experiments/results/<run>.json` and `<run>_predictions.parquet`, plus
+`checkpoints/<run>/config.yaml`, `weights.pt`, both vocabularies, and
+`run_info.json`. Also provide the selected decoder settings and inference time.
+Generate the test CSV with `scripts/predict.py` when the test input is available.
