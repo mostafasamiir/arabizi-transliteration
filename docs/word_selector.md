@@ -1,9 +1,9 @@
 # Learned word selector after the M1234 vote
 
 **Result:** on dev rows it never saw, the selector cuts the frozen vote's CER from **9.4307% to
-9.1116%**, and matched-structure CER from 4.1104% to 3.7901%. On the public leaderboard, a first
-version scored **0.02423**, against 0.02737 for the vote alone (see
-[Leaderboard](#leaderboard-after-the-fact)). Frozen as
+9.1116%**, and matched-structure CER from 4.1104% to 3.7901%. On the public leaderboard it scored
+**0.02424**, against 0.02737 for the vote alone (see [Leaderboard](#leaderboard-after-the-fact)).
+Frozen as
 [`word_selector_v1`](../experiments/word_selector_control.json), on top of
 [m1234_weighted_newmodels_v1](ensemble_m3_screen.md#frozen-control-m1234_weighted_newmodels_v1).
 
@@ -96,7 +96,9 @@ drop of 11.5%; its matched dev drop was 7.9%. That version had two data flaws, f
 
 On dev the fixes change little: 9.1036% at the same margin, against 9.1008% for the first version.
 On the test predictions, the fixed selector differs from the submitted file in 2,934 words (1,889
-rows), so its own public score is not known. Keep the 0.02423 file as the scored submission.
+rows). Submitted once, it scored **0.02424**, the same as the first version within leaderboard
+noise, as dev predicted. This version, built by the code and checkpoint in the repo, is the team's
+final selection; the choice rests on dev and on reproducibility, not on the 0.00001 gap.
 
 ## Reproduce
 
