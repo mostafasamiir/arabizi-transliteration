@@ -269,7 +269,8 @@ CER:
 | M3 | `m3_f3f4_2026-12-12_full` | 8e-5 | 15,000 | `m3_finetuned` |
 | M4 | `m4_f3_2026-12-12_full` | 6.25e-5 | 155,000 | `m4_continued` |
 
-**[TBD: Ali and Amira to confirm that the M3 and M4 continued training used the training split only.]**
+All continued training used the training chunks only; the development split was used only to
+choose checkpoints, and the test set was never used.
 
 ### 4.6 How the development split was used
 
