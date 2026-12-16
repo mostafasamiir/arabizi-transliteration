@@ -485,7 +485,7 @@ python scripts/predict.py --ensemble checkpoints/m1_f1_2026-12-15_wordlm checkpo
 | M2 | https://www.kaggle.com/datasets/adamamr1/m2-dataset | `M2_finetune_checkpoint/m2_f3_2026-12-15_finetune15k` |
 | M3 | https://www.kaggle.com/datasets/ali0sama/arabizi-m3-finetuned | the dataset root (`m3_finetuned`) |
 | M4 | https://www.kaggle.com/datasets/amiraelwakeel/arabizi-m4-final | `m4_continued` (rename `weights-2.pt` to `weights.pt` before loading) |
-| Word selector | [TBD: link] | `word_selector_v1` (`model.pkl`, `selector.json`) |
+| Word selector | https://www.kaggle.com/datasets/nlp6664/word-selector | `word_selector_v1` (`model.pkl`, `selector.json`; margin 0.05, the selector behind the 0.02424 submission) |
 
 **Demo.** `python demo/app.py --checkpoint checkpoints/<model>` loads one model through the same
 predictor as test day, so it shows exactly what that model does (`--greedy` for faster answers).
