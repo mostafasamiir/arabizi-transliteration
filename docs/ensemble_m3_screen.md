@@ -8,7 +8,8 @@ outputs and no retraining. It is frozen as the new comparison control,
 The same rule with the [word_lm M1](m1_word_lm.md) gave
 **m1234_weighted_wordlm_v1** at 9.4868%, and adding Adam's fine-tuned M2 gives the
 **m1234_weighted_m2ft_v1** at 9.4760%. With Ali's fine-tuned M3 and Amira's continued
-M4 as well, the current control is **m1234_weighted_newmodels_v1** at 9.4307%.
+M4 as well, the current vote control is **m1234_weighted_newmodels_v1** at 9.4307%.
+The [learned word selector](word_selector.md) on top of it gives 9.1008% on held-out dev.
 
 | Candidate | Global CER | WER | Test-like CER | Matched CER | Untouched CER |
 |---|---:|---:|---:|---:|---:|

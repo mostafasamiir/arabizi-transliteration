@@ -1,0 +1,79 @@
+{
+  "name": "word_selector_v1",
+  "base_control": "m1234_weighted_newmodels_v1",
+  "m1_checkpoint": "m1_f1_2026-12-15_wordlm",
+  "classifier": "HistGradientBoostingClassifier(max_iter=300, learning_rate=0.08, max_leaf_nodes=31, l2_regularization=1.0, random_state=0)",
+  "trained_rows": 198636,
+  "held_out_metrics": {
+    "full": {
+      "cer": 0.09100801273090751,
+      "wer": 0.16394284728058897,
+      "char_errors": 522476,
+      "reference_characters": 5740989,
+      "word_errors": 160533,
+      "rows": 2901
+    },
+    "matched_structure": {
+      "cer": 0.03785534731781158,
+      "wer": 0.10088479863915244,
+      "char_errors": 106183,
+      "reference_characters": 2804967,
+      "word_errors": 48869,
+      "rows": 1713
+    }
+  },
+  "margin": 0.05,
+  "folds": "sha256(str(ID)) % 2",
+  "halves": [
+    {
+      "tuned_on_half": 0,
+      "margin": 0.05,
+      "switches_on_other_half": 18483,
+      "tune_half_gain_by_margin": {
+        "0.0": 7498,
+        "0.05": 7506,
+        "0.1": 7500,
+        "0.15": 7253,
+        "0.2": 6925,
+        "0.3": 6075,
+        "0.4": 5095,
+        "0.5": 3884
+      }
+    },
+    {
+      "tuned_on_half": 1,
+      "margin": 0.05,
+      "switches_on_other_half": 17624,
+      "tune_half_gain_by_margin": {
+        "0.0": 7796,
+        "0.05": 7807,
+        "0.1": 7715,
+        "0.15": 7486,
+        "0.2": 7072,
+        "0.3": 6131,
+        "0.4": 5099,
+        "0.5": 3820
+      }
+    }
+  ],
+  "base_metrics": {
+    "full": {
+      "cer": 0.09430692168196107,
+      "wer": 0.18083825486289332,
+      "char_errors": 541415,
+      "reference_characters": 5740989,
+      "word_errors": 177077,
+      "rows": 2901
+    },
+    "matched_structure": {
+      "cer": 0.04110387038421486,
+      "wer": 0.11632439038488535,
+      "char_errors": 115295,
+      "reference_characters": 2804967,
+      "word_errors": 56348,
+      "rows": 1713
+    }
+  },
+  "held_out_sha256": "388f2b9208febb1a73b85545b0d49c64e56c6db69ad1bf86b8ed2884c3aa61f9",
+  "sklearn": "1.10.0"
+}

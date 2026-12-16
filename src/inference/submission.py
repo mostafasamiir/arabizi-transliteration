@@ -109,7 +109,7 @@ def _predict_cached(folder, name, mode, ids, rows, cache, settings, batch_size, 
 
 def from_checkpoints(folders, ids, rows, *, cache, batch_size=64, block_rows=128,
                      device=None, m2_decode="prefix_beam", greedy=False,
-                     m2_char_lm=None, m2_lm_weight=0.0):
+                     m2_char_lm=None, m2_lm_weight=0.0, selector=None):
     if len(folders) not in (3, 4) or batch_size < 1 or block_rows < 1:
         raise ValueError("Expected three or four checkpoints and positive batch and block sizes")
     if len(ids) != len(rows):
@@ -144,10 +144,10 @@ def from_checkpoints(folders, ids, rows, *, cache, batch_size=64, block_rows=128
                                            batch_size, block_rows, device,
                                            m2_char_lm=m2_char_lm if name == "bilstm_ctc" else None,
                                            m2_lm_weight=m2_lm_weight if name == "bilstm_ctc" else 0.0))
-    return combine_predictions(ids, rows, predictions)
+    return combine_predictions(ids, rows, predictions, selector=selector)
 
 
-def from_parquet(paths, ids, rows):
+def from_parquet(paths, ids, rows, *, selector=None):
     """Replay already decoded predictions without loading any reference column."""
     import pyarrow.parquet as pq
 
@@ -157,7 +157,7 @@ def from_parquet(paths, ids, rows):
         if list(map(str, data["ID"])) != list(map(str, ids)) or data["Franco"] != rows:
             raise ValueError(f"{path}: IDs, order or Franco input differ from the CSV")
         predictions.append(data["Predicted"])
-    return combine_predictions(ids, rows, predictions)
+    return combine_predictions(ids, rows, predictions, selector=selector)
 
 
 def layout_source(source):
@@ -166,14 +166,18 @@ def layout_source(source):
     return clean_franco(source)
 
 
-def combine_predictions(ids, rows, predictions):
+def combine_predictions(ids, rows, predictions, *, selector=None):
+    """Weighted M1234 vote (or legacy M124); with a WordSelector, its word switches on top."""
     if (len(predictions) not in (3, 4) or len(ids) != len(rows)
             or any(len(p) != len(rows) for p in predictions)):
         raise ValueError("M1, M2, optional M3 and M4 must each predict every input row")
+    if selector is not None and len(predictions) != 4:
+        raise ValueError("The word selector runs on the four-model vote only")
     if len(predictions) == 4:
         m1, m2, m3, m4 = predictions
-        return [weighted_guarded_vote(layout_source(source), [b, c, d, a], row_id=row_id)
-                for row_id, source, a, b, c, d in zip(ids, rows, m1, m2, m3, m4)]
+        voted = [weighted_guarded_vote(layout_source(source), [b, c, d, a], row_id=row_id)
+                 for row_id, source, a, b, c, d in zip(ids, rows, m1, m2, m3, m4)]
+        return voted if selector is None else selector.apply(rows, voted, predictions)
     m1, m2, m4 = predictions
     return [guarded_vote(layout_source(source), [b, c, a], row_id=row_id)
             for row_id, source, a, b, c in zip(ids, rows, m1, m2, m4)]
