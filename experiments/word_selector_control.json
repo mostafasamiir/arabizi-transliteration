@@ -2,23 +2,24 @@
   "name": "word_selector_v1",
   "base_control": "m1234_weighted_newmodels_v1",
   "m1_checkpoint": "m1_f1_2026-12-15_wordlm",
+  "m1_sha256": "c82cc33ab7e6b13fb3edbf89e967d2816af719b4ec7bb0457c8c6d9e4d47fbc1",
   "classifier": "HistGradientBoostingClassifier(max_iter=300, learning_rate=0.08, max_leaf_nodes=31, l2_regularization=1.0, random_state=0)",
   "trained_rows": 198636,
   "held_out_metrics": {
     "full": {
-      "cer": 0.09100801273090751,
-      "wer": 0.16394284728058897,
-      "char_errors": 522476,
+      "cer": 0.09111618224664775,
+      "wer": 0.16374064160473692,
+      "char_errors": 523097,
       "reference_characters": 5740989,
-      "word_errors": 160533,
+      "word_errors": 160335,
       "rows": 2901
     },
     "matched_structure": {
-      "cer": 0.03785534731781158,
-      "wer": 0.10088479863915244,
-      "char_errors": 106183,
+      "cer": 0.03790133716368143,
+      "wer": 0.10060610564735221,
+      "char_errors": 106312,
       "reference_characters": 2804967,
-      "word_errors": 48869,
+      "word_errors": 48734,
       "rows": 1713
     }
   },
@@ -27,32 +28,32 @@
   "halves": [
     {
       "tuned_on_half": 0,
-      "margin": 0.05,
-      "switches_on_other_half": 18483,
+      "margin": 0.0,
+      "switches_on_other_half": 21054,
       "tune_half_gain_by_margin": {
-        "0.0": 7498,
-        "0.05": 7506,
+        "0.0": 7635,
+        "0.05": 7621,
         "0.1": 7500,
-        "0.15": 7253,
-        "0.2": 6925,
-        "0.3": 6075,
-        "0.4": 5095,
-        "0.5": 3884
+        "0.15": 7325,
+        "0.2": 6963,
+        "0.3": 6073,
+        "0.4": 5048,
+        "0.5": 3938
       }
     },
     {
       "tuned_on_half": 1,
       "margin": 0.05,
-      "switches_on_other_half": 17624,
+      "switches_on_other_half": 17722,
       "tune_half_gain_by_margin": {
-        "0.0": 7796,
-        "0.05": 7807,
-        "0.1": 7715,
-        "0.15": 7486,
-        "0.2": 7072,
-        "0.3": 6131,
-        "0.4": 5099,
-        "0.5": 3820
+        "0.0": 7775,
+        "0.05": 7845,
+        "0.1": 7750,
+        "0.15": 7402,
+        "0.2": 7085,
+        "0.3": 6156,
+        "0.4": 4966,
+        "0.5": 3776
       }
     }
   ],
@@ -74,6 +75,6 @@
       "rows": 1713
     }
   },
-  "held_out_sha256": "388f2b9208febb1a73b85545b0d49c64e56c6db69ad1bf86b8ed2884c3aa61f9",
+  "held_out_sha256": "d7531b852c4cd45bb3f42afa886072b30c83027d5c06d793baa477bb3cfbcd9c",
   "sklearn": "1.10.0"
 }

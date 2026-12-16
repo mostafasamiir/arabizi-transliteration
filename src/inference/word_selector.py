@@ -27,7 +27,7 @@ from rapidfuzz.distance import Levenshtein
 
 from src.models.ngram_baseline import WORD_LM_FILE, split_target_token
 from src.models.word_lm import START, WordLM, word_hash
-from src.preprocessing.cleaner import clean_franco
+from src.preprocessing.cleaner import clean_franco, to_arabic_digits
 
 MODELS = ("M1", "M2", "M3", "M4")            # predict.py order
 WEIGHT = {"M1": 1, "M2": 1, "M3": 2, "M4": 1}  # vote weights, used as a feature
@@ -68,11 +68,14 @@ class Candidates:
         return cls(weights["dictionary"], weights.get("alternatives", {}), WordLM.load(folder / WORD_LM_FILE))
 
     def build(self, sources, vote, predictions, references=None):
-        """Return (X, meta). predictions: four lists in M1 M2 M3 M4 order. sources: raw Franco.
+        """Return (X, meta). predictions: four lists in M1 M2 M3 M4 order.
 
+        sources: the Franco text the models were given (raw test Franco, or dev Franco_clean);
+        clean_franco() is applied, which leaves already cleaned text unchanged.
         meta[i] = (row, line, word, candidate, is_vote_word, label, gain); label is 1/0 when a
         reference word aligns with the slot (else -1), gain the character edits saved by
-        switching to the candidate (0 without a reference).
+        switching to the candidate (0 without a reference). Words are compared after P6
+        formatting (to_arabic_digits), as the metric does.
         """
         if len(predictions) != 4 or any(len(p) != len(vote) for p in predictions) or len(sources) != len(vote):
             raise ValueError("Expected the vote and four model predictions for every row")
@@ -83,7 +86,7 @@ class Candidates:
             fl = clean_franco(sources[d]).split("\n")
             if len({len(vl), len(fl), *map(len, ml)}) != 1:
                 continue                        # a model changed the layout: keep the vote text
-            rl = references[d].split("\n") if references is not None else None
+            rl = to_arabic_digits(references[d]).split("\n") if references is not None else None
             if rl is not None and len(rl) != len(vl):
                 rl = None
             for j, line in enumerate(vl):
@@ -132,8 +135,11 @@ class Candidates:
             rows.append((f, word_hash(ck), word_hash(prev, ck), word_hash(prev),
                          word_hash(ck, nxt) if nxt else None, word_hash(vkey),
                          word_hash(prev, vkey), word_hash(vkey, nxt) if nxt else None))
-            label = -1 if target is None else int(c == target)
-            gain = Levenshtein.distance(vw, target) - Levenshtein.distance(c, target) if target is not None else 0
+            label, gain = -1, 0
+            if target is not None:                       # target is already P6-formatted
+                pc, pv = to_arabic_digits(c), to_arabic_digits(vw)
+                label = int(pc == target)
+                gain = Levenshtein.distance(pv, target) - Levenshtein.distance(pc, target)
             meta.append((d, j, k, c, c == vw, label, gain))
 
     def _matrix(self, rows):
@@ -222,6 +228,20 @@ class WordSelector:
         if info.get("sklearn") != sklearn.__version__:
             warnings.warn(f"selector trained with scikit-learn {info.get('sklearn')}, running "
                           f"{sklearn.__version__}; rebuild it with scripts/train_word_selector.py if it fails")
+        check_m1(info, m1_checkpoint)
         with (folder / MODEL_FILE).open("rb") as f:
             classifier = pickle.load(f)
         return cls(classifier, float(info["margin"]), Candidates.from_m1(m1_checkpoint), info)
+
+
+def m1_key(m1_checkpoint) -> str:
+    """Content hash of the M1 checkpoint (config, weights.json, word_lm.npz), as the ensemble cache uses."""
+    from src.inference.submission import checkpoint_key
+    return checkpoint_key(Path(m1_checkpoint), "ngram_baseline")
+
+
+def check_m1(info: dict, m1_checkpoint) -> None:
+    """The selector's features must come from the exact M1 it was trained with."""
+    if m1_key(m1_checkpoint) != info.get("m1_sha256"):
+        raise ValueError(f"{m1_checkpoint}: not the M1 checkpoint this selector was trained with "
+                         f"({info.get('m1_checkpoint')}); its files differ")

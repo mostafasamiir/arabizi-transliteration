@@ -1,8 +1,9 @@
 # Learned word selector after the M1234 vote
 
 **Result:** on dev rows it never saw, the selector cuts the frozen vote's CER from **9.4307% to
-9.1008%**, and matched-structure CER from 4.1104% to 3.7855%. On the public leaderboard the same
-pipeline scored **0.02423**, against 0.02737 for the vote alone. Frozen as
+9.1116%**, and matched-structure CER from 4.1104% to 3.7901%. On the public leaderboard, a first
+version scored **0.02423**, against 0.02737 for the vote alone (see
+[Leaderboard](#leaderboard-after-the-fact)). Frozen as
 [`word_selector_v1`](../experiments/word_selector_control.json), on top of
 [m1234_weighted_newmodels_v1](ensemble_m3_screen.md#frozen-control-m1234_weighted_newmodels_v1).
 
@@ -52,21 +53,26 @@ learns that from features instead.
 - the margin is chosen on that same half, from 0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4 and 0.5;
 - the words are chosen on the **other** half.
 
-So every number below comes from rows that neither the classifier nor the margin saw. Both halves
-chose margin 0.05.
+So every number below comes from rows that neither the classifier nor the margin saw.
 
 | View | Vote CER | Selector CER | Char errors | Vote WER | Selector WER |
 |---|---:|---:|---:|---:|---:|
-| Full dev (2,901) | 9.4307% | **9.1008%** | 541,415 → 522,476 | 18.0838% | **16.3943%** |
-| Matched structure | 4.1104% | **3.7855%** | 115,295 → 106,183 | 11.6324% | **10.0885%** |
+| Full dev (2,901) | 9.4307% | **9.1116%** | 541,415 → 523,097 | 18.0838% | **16.3741%** |
+| Matched structure | 4.1104% | **3.7901%** | 115,295 → 106,312 | 11.6324% | **10.0606%** |
 
-The selector switches about 36,100 of 979,201 dev words. Both halves improve by the same amount:
-9.31% → 8.96% and 9.55% → 9.23%.
+The selector switches about 38,800 of 979,201 dev words.
+
+**The margin search is the noisiest step.** One half chose margin 0.05 and the other 0.0, by a small
+gain measured on the half the classifier was trained on, where its probabilities are too confident.
+With 0.05 on both halves, held-out CER is 9.1036%. The saved selector uses 0.05, the margin with the
+larger total gain over both tuning halves. The frozen number keeps the protocol as it is, so it
+isn't tuned on the held-out result.
 
 **Leakage checks:**
 - **Shuffled labels:** trained on shuffled labels (`--shuffle-labels`), each half's margin search
-  rejects every switch (margins 0.2 and 0.15, 0 switches), and dev stays at exactly 9.4307%. Without
-  the real labels there is nothing to learn, so the gain is not a flaw in the setup.
+  makes almost no switches (margins 0.05 and 0.15; 466 switches on one half, none on the other), and
+  dev stays at 9.4306% against 9.4307%. Without the real labels there is nothing to learn, so the
+  gain is not a flaw in the setup.
 - **Duplicates:** only 2 of about 28,700 answer lines (five words or more) appear in both halves.
 - **No dev words as features:** the features don't include word identities from dev. Every count
   comes from the train split.
@@ -75,8 +81,22 @@ The saved selector (`checkpoints/word_selector_v1`, git-ignored like the other c
 fitted on all 198,636 labelled dev candidates with margin 0.05. Fitting a combiner on dev is
 allowed; the test set is never read for training, tuning or analysis.
 
-**Leaderboard, after the fact:** the selector was chosen on the dev numbers above, then submitted
-once. It scored 0.02423 against 0.02737, a drop of 11.5%. Matched dev fell 7.9%.
+**Inputs match what the models saw.** The dev predictions were decoded from `Franco_clean`, so the
+features read `Franco_clean` too. At test time they read the cleaned test Franco, as the models do.
+Labels and gains compare words after P6 formatting (`to_arabic_digits`), as the metric does: a
+model's `؟` counts as right against an answer's `?`.
+
+## Leaderboard, after the fact
+
+The first version was chosen on dev, then submitted once. It scored **0.02423** against 0.02737, a
+drop of 11.5%; its matched dev drop was 7.9%. That version had two data flaws, fixed since:
+- **Wrong Franco:** it read the raw dev Franco instead of `Franco_clean`, which differ in 949 of
+  2,901 rows.
+- **Labels before P6:** it compared words before P6 formatting, which changes 1,348 answer words.
+
+On dev the fixes change little: 9.1036% at the same margin, against 9.1008% for the first version.
+On the test predictions, the fixed selector differs from the submitted file in 2,934 words (1,889
+rows), so its own public score is not known. Keep the 0.02423 file as the scored submission.
 
 ## Reproduce
 

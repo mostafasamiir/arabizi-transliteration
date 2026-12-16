@@ -7,6 +7,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from src.inference.submission import combine_predictions
+import src.inference.word_selector as word_selector
 from src.inference.word_selector import (FEATURES, INFO_FILE, Candidates, WordSelector, choose,
                                          new_classifier, replace_words)
 from src.models.word_lm import WordLM
@@ -54,17 +55,32 @@ def test_candidates_only_where_models_disagree_with_labels_and_gains():
     assert row["log_count"] > dict(zip(FEATURES, X[0]))["log_count"]     # عايز seen in training, عاوز not
 
 
+def test_labels_and_gains_compare_words_after_p6_formatting():
+    # The answer writes "?" and "3"; the metric turns them into "؟" and "٣", so the model's words are right.
+    sources, refs = ["enta fein? 3"], ["انت فين? 3"]
+    vote = ["انت فين؟ ٢"]
+    preds = [["انت فين? ٣"], ["انت فين؟ ٢"], ["انت فين؟ ٢"], ["انت فين؟ ٢"]]
+    X, meta = candidates().build(sources, vote, preds, refs)
+    labels = {(m[2], m[3]): (m[5], m[6]) for m in meta}
+    assert labels[(1, "فين؟")] == (1, 0) and labels[(1, "فين?")] == (1, 0)   # equal once formatted
+    assert labels[(2, "٣")] == (1, 1) and labels[(2, "٢")] == (0, 0)
+
+
 def trained_selector():
     rng = np.random.default_rng(0)
     X = rng.normal(size=(400, len(FEATURES)))
     y = (X[:, FEATURES.index("in_M1")] > 0).astype(int)      # "trust M1" on this toy data
-    return WordSelector(new_classifier().fit(X, y), 0.05, candidates(), {"name": "toy", "m1_checkpoint": "m1"})
+    info = {"name": "toy", "m1_checkpoint": "m1", "m1_sha256": "hash-of-m1"}
+    return WordSelector(new_classifier().fit(X, y), 0.05, candidates(), info)
 
 
 def test_save_load_round_trip_and_feature_guard(tmp_path, monkeypatch):
     sel = trained_selector()
     sel.save(tmp_path)
     monkeypatch.setattr(Candidates, "from_m1", classmethod(lambda cls, folder: candidates()))
+    monkeypatch.setattr(word_selector, "m1_key", lambda folder: f"hash-of-{folder}")
+    with pytest.raises(ValueError, match="not the M1 checkpoint"):
+        WordSelector.load(tmp_path, "other_m1")          # same role, different files
     back = WordSelector.load(tmp_path, "m1")
     X = np.random.default_rng(1).normal(size=(5, len(FEATURES)))
     assert np.allclose(back.classifier.predict_proba(X), sel.classifier.predict_proba(X))
@@ -98,3 +114,6 @@ def test_predict_cli_selector_needs_the_four_model_vote(tmp_path):
               "--word-selector", str(tmp_path)])
     with pytest.raises(SystemExit):
         main(["--input", str(source), "--checkpoint", str(tmp_path), "--word-selector", str(tmp_path)])
+    with pytest.raises(SystemExit):                      # the ensemble's own M1 is the one checked
+        main(["--input", str(source), "--ensemble", *[str(tmp_path)] * 4, "--word-selector", str(tmp_path),
+              "--selector-m1", str(tmp_path)])

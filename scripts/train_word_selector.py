@@ -26,7 +26,8 @@ from scripts.score_test_like import DEFAULT_MANIFEST, check_manifest, fingerprin
 from scripts.verify_ensemble_control import CURRENT as BASE_CONTROL, prediction_digest
 from src.evaluation.metrics import corpus_metrics
 from src.inference.consensus import weighted_guarded_vote
-from src.inference.word_selector import MODELS, Candidates, WordSelector, choose, new_classifier, replace_words
+from src.inference.word_selector import (MODELS, Candidates, WordSelector, choose, m1_key, new_classifier,
+                                         replace_words)
 
 M1_CHECKPOINT = ROOT / "checkpoints/m1_f1_2026-12-15_wordlm"
 OUTPUT = ROOT / "checkpoints/word_selector_v1"
@@ -109,7 +110,8 @@ def main(argv=None):
     spec, dev, vote, predictions = load_inputs(args.base_control)
     print(f"Vote rebuilt and verified: {spec['name']}")
     candidates = Candidates.from_m1(args.m1_checkpoint)
-    X, meta = candidates.build(dev["Franco"], vote, predictions, dev["Egyptian"])
+    # The dev predictions were decoded from Franco_clean, so the features read the same text.
+    X, meta = candidates.build(dev["Franco_clean"], vote, predictions, dev["Egyptian"])
     label = np.array([m[5] for m in meta])
     print(f"{len(meta):,} candidates in {len({m[:3] for m in meta}):,} slots, {int((label >= 0).sum()):,} labelled")
 
@@ -140,6 +142,7 @@ def main(argv=None):
     margin = margins.pop() if len(margins) == 1 else max(
         MARGINS, key=lambda m: sum(r["tune_half_gain_by_margin"][str(m)] for r in report))
     info = {"name": "word_selector_v1", "base_control": spec["name"], "m1_checkpoint": args.m1_checkpoint.name,
+            "m1_sha256": m1_key(args.m1_checkpoint),
             "classifier": "HistGradientBoostingClassifier(max_iter=300, learning_rate=0.08, max_leaf_nodes=31, "
                           "l2_regularization=1.0, random_state=0)",
             "trained_rows": int((label >= 0).sum()), "held_out_metrics": result}

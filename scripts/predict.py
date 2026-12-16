@@ -153,8 +153,8 @@ def main(argv=None):
     parser.add_argument("--word-selector", type=Path, metavar="FOLDER",
                         help="apply a trained word selector (scripts/train_word_selector.py) after the M1234 vote")
     parser.add_argument("--selector-m1", type=Path, metavar="FOLDER",
-                        help="M1 checkpoint for the selector's features (default: the ensemble's M1, "
-                             "or checkpoints/<the selector's M1> with --from-parquet)")
+                        help="M1 checkpoint for the selector's features with --from-parquet "
+                             "(default: checkpoints/<the selector's M1>); --ensemble always uses its own M1")
     parser.add_argument("--dev-multiline", action="store_true",
                         help="preserve lines for frozen dev comparisons only")
     args = parser.parse_args(argv)
@@ -171,12 +171,15 @@ def main(argv=None):
     if args.word_selector or args.selector_m1:
         if not inputs or args.legacy_m124 or not args.word_selector:
             parser.error("--word-selector needs the four-model --ensemble or --from-parquet")
+        if args.ensemble and args.selector_m1:
+            parser.error("--selector-m1 is for --from-parquet; --ensemble uses its own M1 checkpoint")
         from src.inference.word_selector import INFO_FILE, WordSelector
         info = json.loads((args.word_selector / INFO_FILE).read_text(encoding="utf-8"))
-        m1 = args.selector_m1 or (args.ensemble[0] if args.ensemble else ROOT / "checkpoints" / info["m1_checkpoint"])
-        if m1.name != info["m1_checkpoint"]:
-            parser.error(f"The selector was trained with M1 {info['m1_checkpoint']}, not {m1.name}")
-        selector = WordSelector.load(args.word_selector, m1)
+        m1 = args.ensemble[0] if args.ensemble else args.selector_m1 or ROOT / "checkpoints" / info["m1_checkpoint"]
+        try:            # content hash: the ensemble's M1 must be the exact M1 the selector learned from
+            selector = WordSelector.load(args.word_selector, m1)
+        except ValueError as error:
+            parser.error(str(error))
         print(f"Word selector {info['name']}: margin {selector.margin}, M1 features from {m1}")
     columns = [c.strip() for c in args.columns.split(",")]
     if len(columns) != 2 or not all(columns) or len(set(columns)) != 2:
