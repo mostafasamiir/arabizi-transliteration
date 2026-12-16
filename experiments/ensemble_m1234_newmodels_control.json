@@ -1,0 +1,53 @@
+{
+  "name": "m1234_weighted_newmodels_v1",
+  "rule": "weighted",
+  "order": [
+    "M2",
+    "M3",
+    "M4",
+    "M1"
+  ],
+  "weights": [
+    1,
+    2,
+    1,
+    1
+  ],
+  "threshold": 0.05,
+  "rapidfuzz": "3.14.6",
+  "dev_sha256": "9b809913c4a4c8d443361811fcc9148c3bd002a2679aaffadc0d879d65af7a53",
+  "inputs": [
+    {
+      "model": "M2",
+      "path": "m2_finetune_handoff/m2_f3_2026-12-15_finetune15k-beam4top16_predictions.parquet",
+      "prediction_sha256": "a26744ecfb37d721382e7dfbcdfc46055fa94e2e44114a4ed5a2e6d7a1336d95"
+    },
+    {
+      "model": "M3",
+      "path": "m3_finetune_handoff/m3_finetuned-bounded_predictions.parquet",
+      "prediction_sha256": "b7ad9f9cbda8f5d78aebb9b4352e7b22923d0149304655c42afcef4d9c1d678f"
+    },
+    {
+      "model": "M4",
+      "path": "m4_continued_handoff/m4_continued_predictions.parquet",
+      "prediction_sha256": "bec31406887c563b0d1fe4bd634c2eea710046df09bbb20f6a8d1ccf1d885046"
+    },
+    {
+      "model": "M1",
+      "path": "m1_f1_2026-12-15_wordlm_predictions.parquet",
+      "prediction_sha256": "a3c30965780279a5c07e0ad2ec2c5a5b92fd465eb60d1931dd8afef8cfed7fcc"
+    }
+  ],
+  "prediction_sha256": "0b831fe1cc491050ab2509865dcbec59eff759b4fe75fb52f50ae9890e876331",
+  "metrics": {
+    "cer": 0.09430692168196107,
+    "wer": 0.18083825486289332,
+    "exact_match": 0.0013788348845225785,
+    "char_errors": 541415,
+    "reference_characters": 5740989,
+    "word_errors": 177077,
+    "reference_words": 979201,
+    "exact_matches": 4,
+    "rows": 2901
+  }
+}

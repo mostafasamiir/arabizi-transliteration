@@ -1,6 +1,7 @@
 """Rebuild a frozen development control in memory without changing any artifacts.
 
-    python scripts/verify_ensemble_control.py                      # current control (word_lm M1, fine-tuned M2)
+    python scripts/verify_ensemble_control.py                      # current control (all four models updated)
+    python scripts/verify_ensemble_control.py --control experiments/ensemble_m1234_m2ft_control.json
     python scripts/verify_ensemble_control.py --control experiments/ensemble_m1234_wordlm_control.json
     python scripts/verify_ensemble_control.py --control experiments/ensemble_m1234_control.json
     python scripts/verify_ensemble_control.py --control experiments/ensemble_m124_control.json
@@ -24,7 +25,8 @@ from src.preprocessing.noise import line_mask
 CONTROL = ROOT / "experiments/ensemble_m124_control.json"     # first control, still verifiable
 PREVIOUS = ROOT / "experiments/ensemble_m1234_control.json"   # M1234 with the E7 M1, 9.5288%
 WORDLM = ROOT / "experiments/ensemble_m1234_wordlm_control.json"   # M1 with word_lm, 9.4868%
-CURRENT = ROOT / "experiments/ensemble_m1234_m2ft_control.json"    # + fine-tuned M2, 9.4760%
+M2FT = ROOT / "experiments/ensemble_m1234_m2ft_control.json"       # + fine-tuned M2, 9.4760%
+CURRENT = ROOT / "experiments/ensemble_m1234_newmodels_control.json"  # + fine-tuned M3, continued M4, 9.4307%
 
 
 def prediction_digest(ids, texts):

@@ -7,7 +7,8 @@ outputs and no retraining. It is frozen as the new comparison control,
 **m1234_weighted_v1**, replacing M124 for future experiments (see below).
 The same rule with the [word_lm M1](m1_word_lm.md) gave
 **m1234_weighted_wordlm_v1** at 9.4868%, and adding Adam's fine-tuned M2 gives the
-current control, **m1234_weighted_m2ft_v1** at 9.4760%.
+**m1234_weighted_m2ft_v1** at 9.4760%. With Ali's fine-tuned M3 and Amira's continued
+M4 as well, the current control is **m1234_weighted_newmodels_v1** at 9.4307%.
 
 | Candidate | Global CER | WER | Test-like CER | Matched CER | Untouched CER |
 |---|---:|---:|---:|---:|---:|
@@ -89,9 +90,41 @@ best at step 10,000 on dev_small. Decoding is unchanged: prefix beam 4, top 16.
 | m1234_weighted_wordlm_v1 | 9.4868% | 18.2901% | 6.998% | 4.168% | 7.911% | 544,635 |
 | **m1234_weighted_m2ft_v1** | **9.4760%** | **18.2374%** | **6.990%** | **4.156%** | **7.898%** | **544,016** |
 
+## Frozen control: m1234_weighted_newmodels_v1
+
+[This manifest](../experiments/ensemble_m1234_newmodels_control.json) keeps the rule,
+weights, guard, the word_lm M1 and the fine-tuned M2, and replaces M3 and M4:
+
+- M3: Ali's `m3_finetuned`, trained on from `m3_f3f4_2026-12-12_full` (learning rate
+  8e-5, best at step 15,000 on dev_small). Decoding unchanged: beam 5, length
+  penalty 0.6, bounded stopping.
+- M4: Amira's `m4_continued`, trained on from `m4_f3_2026-12-12_full` (learning rate
+  6.25e-5, best at step 155,000 on dev_small). Decoding unchanged: beam 5,
+  length penalty 0.6.
+
+| Model alone (full dev) | Global CER | Test-like CER | Matched CER | Untouched CER |
+|---|---:|---:|---:|---:|
+| M3 m3_f3f4_2026-12-12_full | 9.642% | 7.160% | 4.332% | 8.060% |
+| **M3 m3_finetuned** | **9.562%** | **7.066%** | **4.234%** | **7.970%** |
+| M4 m4_f3_2026-12-12_full | 10.593% | 8.086% | 5.214% | 8.941% |
+| **M4 m4_continued** | **10.462%** | **7.962%** | **5.083%** | **8.816%** |
+
+Each new model helps the vote on its own, and both together help most:
+
+| Vote (word_lm M1, fine-tuned M2) | Global CER | WER | Test-like CER | Matched CER | Untouched CER | Char errors |
+|---|---:|---:|---:|---:|---:|---:|
+| old M3, old M4 (m1234_weighted_m2ft_v1) | 9.4760% | 18.2374% | 6.990% | 4.156% | 7.898% | 544,016 |
+| new M3, old M4 | 9.4421% | 18.123% | 6.959% | 4.124% | 7.861% | 542,071 |
+| old M3, new M4 | 9.4676% | 18.197% | 6.977% | 4.143% | 7.889% | 543,535 |
+| **new M3, new M4 (m1234_weighted_newmodels_v1)** | **9.4307%** | **18.0838%** | **6.944%** | **4.110%** | **7.852%** | **541,415** |
+
+On the public leaderboard this combination scored 0.02737 (from 0.02774 for
+m1234_weighted_wordlm_v1).
+
 `python scripts/verify_ensemble_control.py` checks this control; pass
-`--control experiments/ensemble_m1234_wordlm_control.json` or
-`--control experiments/ensemble_m1234_control.json` for the previous ones.
+`--control` with `experiments/ensemble_m1234_m2ft_control.json`,
+`experiments/ensemble_m1234_wordlm_control.json` or
+`experiments/ensemble_m1234_control.json` for the previous ones.
 
 ## Reproduction
 

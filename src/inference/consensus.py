@@ -114,7 +114,8 @@ def guarded_vote(source, candidates, threshold=0.03, *, row_id=None):
 
 # Weighted four-model vote (frozen controls m1234_weighted_v1, 9.5288% dev CER;
 # m1234_weighted_wordlm_v1, 9.4868%, the same rule with the word_lm M1; and
-# m1234_weighted_m2ft_v1, 9.4760%, which also swaps in the fine-tuned M2).
+# m1234_weighted_m2ft_v1, 9.4760%, which also swaps in the fine-tuned M2; and
+# m1234_weighted_newmodels_v1, 9.4307%, with the fine-tuned M3 and continued M4 as well).
 WEIGHTED_ORDER = ("M2", "M3", "M4", "M1")
 WEIGHTS = (1, 2, 1, 1)
 

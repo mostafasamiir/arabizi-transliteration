@@ -25,17 +25,17 @@ Run from the repository root with the team environment. Download the four traine
 Use the real competition sample filename. The CLI checks its ID order and copies its exact two column names. Without a sample use `--columns` with the published header. The independent default remains `ID,Egyptian`.
 
 ```powershell
-.venv\Scripts\python.exe scripts\predict.py --ensemble checkpoints\m1_f1_2026-12-15_wordlm checkpoints\m2_f3_2026-12-15_finetune15k checkpoints\m3_f3f4_2026-12-12_full checkpoints\m4_f3_2026-12-12_full --input data\raw\test.csv --sample data\raw\sample_submission.csv --output submissions\solution.csv
+.venv\Scripts\python.exe scripts\predict.py --ensemble checkpoints\m1_f1_2026-12-15_wordlm checkpoints\m2_f3_2026-12-15_finetune15k checkpoints\m3_finetuned checkpoints\m4_continued --input data\raw\test.csv --sample data\raw\sample_submission.csv --output submissions\solution.csv
 ```
 
-The CLI order is **M1, M2, M3, M4**. The four inputs select the [9.4760% weighted control](ensemble_m3_screen.md#frozen-control-m1234_weighted_m2ft_v1). M1 is the [word_lm build](m1_word_lm.md): its folder also needs `word_lm.npz`, and the loader refuses it without. M2 is Adam's fine-tuned `m2_f3_2026-12-15_finetune15k` (15,000 more training steps from `m2_f3_2026-12-12_full`, best at step 10,000). With the older M2 `m2_f3_2026-12-12_full` the same rule gives the previous 9.4868% control, and with the E7 M1 `m1_f1_2026-12-14_official` as well, 9.5288%.
+The CLI order is **M1, M2, M3, M4**. The four inputs select the [9.4307% weighted control](ensemble_m3_screen.md#frozen-control-m1234_weighted_newmodels_v1). M1 is the [word_lm build](m1_word_lm.md): its folder also needs `word_lm.npz`, and the loader refuses it without. M2 is Adam's fine-tuned `m2_f3_2026-12-15_finetune15k` (15,000 more training steps from `m2_f3_2026-12-12_full`, best at step 10,000). M3 is Ali's `m3_finetuned` (from `m3_f3f4_2026-12-12_full`, learning rate 8e-5, best at step 15,000) and M4 is Amira's `m4_continued` (from `m4_f3_2026-12-12_full`, learning rate 6.25e-5, best at step 155,000). The M4 folder must hold `weights.pt`: the copy in her dataset is named `weights-2.pt` and needs renaming. With the older M3 and M4 (`m3_f3f4_2026-12-12_full`, `m4_f3_2026-12-12_full`) the same rule gives the previous 9.4760% control; with the older M2 `m2_f3_2026-12-12_full` as well, 9.4868%; and with the E7 M1 `m1_f1_2026-12-14_official` too, 9.5288%.
 
 | Input | Decoder | Weight |
 |---|---|---:|
 | M1 E7 + word_lm | Dictionary, character n-grams, word bigram spelling choice | 1 |
 | M2 F3, fine-tuned | Prefix beam 4 with top 16 nonblank candidates plus blank | 1 |
-| M3 F3+F4 | Beam 5, length penalty 0.6, bounded stopping | 2 |
-| M4 F3 | Beam 5, length penalty 0.6 | 1 |
+| M3 F3+F4, fine-tuned | Beam 5, length penalty 0.6, bounded stopping | 2 |
+| M4 F3, continued | Beam 5, length penalty 0.6 | 1 |
 
 Voting uses M2 as the anchor and takes edits supported by at least three votes. At 5% or more document change, it keeps M2 if the layout matches. If any model loses layout, the first valid prediction in M2, M3, M4, M1 order takes priority. The validator catches unresolved layout errors.
 
@@ -96,14 +96,14 @@ assert m["cer"] <= spec["metrics"]["cer"] + 0.0005, "CER more than 0.05 points a
 An exact digest is the best outcome, but a few changed rows from GPU batching
 are expected. Investigate the decoder settings and checkpoints before using
 the pipeline on competition data if CER is more than 0.05 points above
-9.4760%. Repeat with the same cache to test resume.
+9.4307%. Repeat with the same cache to test resume.
 
 ### Replay existing predictions
 
 For a rehearsal, create `submissions/dev_rehearsal_m1234/paired.csv`, a two-column CSV with the header `id,franco`, the frozen dev IDs and `Franco_clean` text in order. The Kaggle cell above writes the same file. Keep it separate from competition input. Use the four corresponding prediction Parquets in M1, M2, M3, M4 order. The reader checks every ID and source string and reads only ID, Franco and Predicted. The caller is responsible for selecting the right models and decoders.
 
 ```powershell
-.venv\Scripts\python.exe scripts\predict.py --dev-multiline --from-parquet experiments\results\m1_f1_2026-12-15_wordlm_predictions.parquet experiments\results\m2_finetune_handoff\m2_f3_2026-12-15_finetune15k-beam4top16_predictions.parquet experiments\results\m3_paired_handoff\m3_f3f4_2026-12-12_full-bounded_predictions.parquet experiments\results\m4_paired_handoff\m4_f3_2026-12-14_paired_predictions.parquet --input submissions\dev_rehearsal_m1234\paired.csv --output submissions\dev_rehearsal_m1234\m1234.csv --columns id,arabic
+.venv\Scripts\python.exe scripts\predict.py --dev-multiline --from-parquet experiments\results\m1_f1_2026-12-15_wordlm_predictions.parquet experiments\results\m2_finetune_handoff\m2_f3_2026-12-15_finetune15k-beam4top16_predictions.parquet experiments\results\m3_finetune_handoff\m3_finetuned-bounded_predictions.parquet experiments\results\m4_continued_handoff\m4_continued_predictions.parquet --input submissions\dev_rehearsal_m1234\paired.csv --output submissions\dev_rehearsal_m1234\m1234.csv --columns id,arabic
 ```
 
 ## Single-model backup and submission checklist
