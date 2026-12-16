@@ -6,6 +6,7 @@
 
 import argparse
 import csv
+import json
 import re
 import sys
 import time
@@ -149,6 +150,11 @@ def main(argv=None):
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--greedy", action="store_true", help="greedy instead of beam search (faster)")
     parser.add_argument("--device", help="cpu or cuda (default: cuda if available)")
+    parser.add_argument("--word-selector", type=Path, metavar="FOLDER",
+                        help="apply a trained word selector (scripts/train_word_selector.py) after the M1234 vote")
+    parser.add_argument("--selector-m1", type=Path, metavar="FOLDER",
+                        help="M1 checkpoint for the selector's features with --from-parquet "
+                             "(default: checkpoints/<the selector's M1>); --ensemble always uses its own M1")
     parser.add_argument("--dev-multiline", action="store_true",
                         help="preserve lines for frozen dev comparisons only")
     args = parser.parse_args(argv)
@@ -161,6 +167,20 @@ def main(argv=None):
         if len(inputs) != (3 if args.legacy_m124 else 4):
             parser.error("Expected M1 M2 M3 M4, or M1 M2 M4 together with --legacy-m124")
         print("Weighted M1234 (5% guard)" if len(inputs) == 4 else "Legacy M124 (3% guard)")
+    selector = None
+    if args.word_selector or args.selector_m1:
+        if not inputs or args.legacy_m124 or not args.word_selector:
+            parser.error("--word-selector needs the four-model --ensemble or --from-parquet")
+        if args.ensemble and args.selector_m1:
+            parser.error("--selector-m1 is for --from-parquet; --ensemble uses its own M1 checkpoint")
+        from src.inference.word_selector import INFO_FILE, WordSelector
+        info = json.loads((args.word_selector / INFO_FILE).read_text(encoding="utf-8"))
+        m1 = args.ensemble[0] if args.ensemble else args.selector_m1 or ROOT / "checkpoints" / info["m1_checkpoint"]
+        try:            # content hash: the ensemble's M1 must be the exact M1 the selector learned from
+            selector = WordSelector.load(args.word_selector, m1)
+        except ValueError as error:
+            parser.error(str(error))
+        print(f"Word selector {info['name']}: margin {selector.margin}, M1 features from {m1}")
     columns = [c.strip() for c in args.columns.split(",")]
     if len(columns) != 2 or not all(columns) or len(set(columns)) != 2:
         parser.error("--columns requires two distinct nonempty names")
@@ -213,10 +233,10 @@ def main(argv=None):
                                        batch_size=args.batch_size, block_rows=args.block_rows,
                                        device=args.device, m2_decode=args.m2_decode or "prefix_beam",
                                        greedy=args.greedy, m2_char_lm=args.m2_char_lm,
-                                       m2_lm_weight=args.m2_lm_weight or 0.0)
+                                       m2_lm_weight=args.m2_lm_weight or 0.0, selector=selector)
     else:
         from src.inference.submission import from_parquet
-        predictions = from_parquet(args.from_parquet, ids, franco)
+        predictions = from_parquet(args.from_parquet, ids, franco, selector=selector)
     minutes = (time.monotonic() - start) / 60
     print(f"Predicted {len(predictions):,} rows in {minutes:.1f} min")
 
